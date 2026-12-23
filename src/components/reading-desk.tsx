@@ -170,12 +170,10 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
 
       const selectedBook = selectedBookQuery.data as Book;
       if (cached) {
-        const cachedPreferredNumber = Math.max(
-          selectedBook.last_read_number ?? 0,
-          requestedNumber ?? 0,
-          cached.currentNumber ?? 0,
-          cached.book.last_read_number ?? 0,
-        ) || null;
+        const cachedPreferredNumber = requestedNumber
+          ?? selectedBook.last_read_number
+          ?? cached.currentNumber
+          ?? cached.book.last_read_number;
         const cachedSelected = findChapter(cached.chapters, cachedPreferredNumber, selectedBook.last_read_external_id ?? cached.book.last_read_external_id);
         setBook(selectedBook);
         setChapters(cached.chapters);
@@ -198,15 +196,13 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
       }
 
       const next = (chapterData ?? []) as ChapterSummary[];
-      // A returning reader must never be sent backwards by a stale route or
-      // cache. In-session chapter navigation is state-driven and unaffected;
-      // this only resolves the initial resume target after a reload/re-entry.
-      const preferredNumber = Math.max(
-        selectedBook.last_read_number ?? 0,
-        routeChapterNumber(window.location.pathname) ?? 0,
-        initialChapterNumberRef.current ?? 0,
-        cached?.currentNumber ?? 0,
-      ) || null;
+      // An explicit chapter URL is the current navigation target. The
+      // library links to the server's last-read chapter when no URL is given.
+      const preferredNumber = routeChapterNumber(window.location.pathname)
+        ?? initialChapterNumberRef.current
+        ?? selectedBook.last_read_number
+        ?? cached?.currentNumber
+        ?? null;
       const selected = findChapter(next, preferredNumber, selectedBook.last_read_external_id);
       setBook(selectedBook);
       setChapters(next);
@@ -442,7 +438,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     void fetch(`/api/books/${book.id}/progress`, {
       method: "PUT",
       headers: headers(),
-      body: JSON.stringify({ externalId: current.external_id, chapterNumber: current.chapter_number }),
+      body: JSON.stringify({ externalId: current.external_id, chapterNumber: current.chapter_number, readAt: new Date().toISOString() }),
     }).then(async (response) => {
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
