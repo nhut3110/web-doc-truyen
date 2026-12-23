@@ -4,7 +4,7 @@ compatibility_date = "2026-08-14"
 preview_urls = false
 
 [vars]
-CRAWL_BRIDGE_URL = "https://web-doc-truyen-eta.vercel.app/api/internal/crawl"
+CRAWL_BRIDGE_URL = "https://web-doc-truyen-delta.vercel.app/api/internal/crawl"
 
 [observability]
 enabled = true
