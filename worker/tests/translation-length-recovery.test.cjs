@@ -154,3 +154,26 @@ test("splits on a nearby sentence boundary and not inside a surrogate pair", () 
   assert.equal(context.split(text).endsWith("𠀀"), true);
   assert.equal(context.split("文".repeat(239)), null);
 });
+
+test("TokenRouter DeepSeek uses non-thinking Chat and one output cap, other routes retain Responses", async () => {
+  const calls = [];
+  const api = src.slice(src.indexOf("function isOpenRouterBaseUrl("), src.indexOf("async function fetchWithStreamStartDeadline("));
+  const sandbox = {
+    URL, Response, extractTextContent: String,
+    fetchWithStreamStartDeadline: async (url, headers, data) => {
+      calls.push({ url, data });
+      return new Response("ok");
+    },
+  };
+  vm.runInNewContext(ts.transpile(api, {target: ts.ScriptTarget.ES2022}), sandbox);
+  const provider = {baseUrl: "https://api.tokenrouter.com/v1/", model: "deepseek/deepseek-v4.1-flash-1214-free", apiKey: "test"};
+  const body = {messages: [{role: "user", content: "test"}], stream: true, max_completion_tokens: 560};
+  await sandbox.openTranslationStream([provider], body);
+  assert.equal(calls[0].url, provider.baseUrl + "chat/completions");
+  assert.equal(calls[0].data.max_tokens, 2048);
+  assert.equal(calls[0].data.thinking.type, "disabled");
+  assert.equal(calls[0].data.max_completion_tokens, undefined);
+  await sandbox.openTranslationStream([{...provider,model:"other"}], body);
+  assert.equal(calls[1].url, provider.baseUrl + "responses");
+  assert.equal(calls[1].data.max_output_tokens, 560);
+});

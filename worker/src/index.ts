@@ -1255,6 +1255,20 @@ async function openTranslationStream(providers: ProviderConfig[], payload: Recor
     const headers = { "content-type": "application/json", authorization: `Bearer ${provider.apiKey}` };
     const openRouter = isOpenRouterBaseUrl(provider.baseUrl);
     const baseMaxTokens = typeof payload.max_completion_tokens === "number" ? payload.max_completion_tokens : NORMAL_COMPLETION_TOKENS;
+    // Use the tested non-thinking Chat API for TokenRouter DeepSeek. Reasoning
+    // can exhaust a small output budget even on the last, unsplittable slice.
+    if (baseUrl === "https://api.tokenrouter.com/v1" && provider.model.startsWith("deepseek/deepseek-")) {
+      const chat: Record<string, unknown> = {
+        ...payload, model: provider.model, thinking: { type: "disabled" },
+        max_tokens: Math.max(baseMaxTokens, 2048), stream_options: { include_usage: true },
+      };
+      delete chat.max_completion_tokens;
+      const result = await fetchWithStreamStartDeadline(chatEndpoint, headers, chat).catch(() => null);
+      if (result?.ok) return result;
+      lastError = result ? `AI provider HTTP ${result.status}.` : "Provider không phản hồi trước khi bắt đầu stream.";
+      if (!result || result.status === 408 || result.status === 429 || result.status >= 500) continue;
+      throw new Error(lastError);
+    }
     const chatPayload: Record<string, unknown> = openRouter
       ? { ...payload, max_completion_tokens: Math.max(baseMaxTokens, 1800), reasoning: { effort: "none" } }
       : payload;
