@@ -3,6 +3,7 @@ export type Book = {
   title: string;
   last_read_external_id: string | null;
   last_read_number: number | null;
+  updated_at?: string;
 };
 
 export type ChapterSummary = {
@@ -52,6 +53,31 @@ function legacyStorageKey(userId: string) {
 
 function scrollStorageKey(userId: string) {
   return `xian-reader:scroll:v1:${userId}`;
+}
+
+function progressKey(userId: string, bookId: string) {
+  return `xian-reader:progress:${userId}:${bookId}`;
+}
+
+export function resumeChapterNumber(userId: string, book: Pick<Book, "id" | "updated_at" | "last_read_number">) {
+  try {
+    const local = JSON.parse(window.localStorage.getItem(progressKey(userId, book.id)) ?? "null") as {
+      chapterNumber: number;
+      readAt: string;
+    } | null;
+    if (local && Date.parse(local.readAt) > Date.parse(book.updated_at ?? "")) return local.chapterNumber;
+  } catch {
+    // Reading still works when storage is unavailable.
+  }
+  return book.last_read_number;
+}
+
+export function rememberReadingProgress(userId: string, bookId: string, chapterNumber: number, readAt: string) {
+  try {
+    window.localStorage.setItem(progressKey(userId, bookId), JSON.stringify({ chapterNumber, readAt }));
+  } catch {
+    // The server can still save progress.
+  }
 }
 
 export function chapterPath(chapterNumber: number | null, bookId?: string | null) {

@@ -1,6 +1,7 @@
 "use client";
 
-import { BatteryLow, CheckCircle, CaretLeft, CircleNotch, DownloadSimple, Key, Minus, Plus, Sparkle, TextAa, WarningCircle } from "@phosphor-icons/react";
+import { BatteryLow, CaretLeft, CircleNotch, DownloadSimple, Key, Minus, Plus, Sparkle, TextAa, WarningCircle } from "@phosphor-icons/react";
+import { WorkspaceNav } from "@/components/workspace-nav";
 import { type Session } from "@supabase/supabase-js";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -17,7 +18,13 @@ type VaultProvider = { id: string; priority: number; baseUrl: string; model: str
 export function AISettingsPanel() {
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
   const [session, setSession] = useState<Session | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [section, setSection] = useState<"reader" | "translation" | "providers">("reader");
   const [notice, setNotice] = useState<string | null>(null);
+  const [providerError, setProviderError] = useState<string | null>(null);
+  const [providerLoading, setProviderLoading] = useState(true);
+  const [showProviderForm, setShowProviderForm] = useState(false);
+  const [modelsLoading, setModelsLoading] = useState(false);
   const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [model, setModel] = useState("");
@@ -44,17 +51,10 @@ export function AISettingsPanel() {
 
   useEffect(() => {
     if (!supabase) return;
-    void (async () => {
-      const { data } = await supabase.auth.getSession();
-      if (!data.session) return setSession(null);
-      const { data: user, error } = await supabase.auth.getUser(data.session.access_token);
-      if (error || !user.user) {
-        await supabase.auth.signOut();
-        return setSession(null);
-      }
-      setSession(data.session);
-    })();
-    const { data: listener } = supabase.auth.onAuthStateChange((_, nextSession) => setSession(nextSession));
+    const { data: listener } = supabase.auth.onAuthStateChange((_, nextSession) => {
+      setSession(nextSession);
+      setAuthReady(true);
+    });
     return () => listener.subscription.unsubscribe();
   }, [supabase]);
 
@@ -95,15 +95,25 @@ export function AISettingsPanel() {
       setTranslationsPerCron(config.translationsPerCron);
       setTranslationMode(config.translationMode);
       setPrefetchChapters(config.prefetchChapters);
-      if (!config.configured) return;
-      const modelsResponse = await fetch("/api/settings/ai/models", { headers });
-      const payload = await modelsResponse.json() as { models?: string[]; error?: string };
-      if (!modelsResponse.ok) throw new Error(payload.error ?? "Không thể lấy danh sách model.");
-      setModels(payload.models ?? []);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "Đã xảy ra lỗi.");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function loadLegacyModels() {
+    if (!session || modelsLoading || models.length) return;
+    setModelsLoading(true);
+    try {
+      const response = await fetch("/api/settings/ai/models", { headers: { authorization: `Bearer ${session.access_token}` } });
+      const payload = await response.json() as { models?: string[]; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Không thể lấy danh sách model.");
+      setModels(payload.models ?? []);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Không thể lấy danh sách model.");
+    } finally {
+      setModelsLoading(false);
     }
   }
 
@@ -114,7 +124,7 @@ export function AISettingsPanel() {
   }, [session]);
 
   async function saveAISettings() {
-    if (!session || !model) return;
+    if (!session || !settings) return;
     setLoading(true);
     setNotice(null);
     try {
@@ -160,6 +170,8 @@ export function AISettingsPanel() {
       setNotice(null);
       await providerRequest({ action: "save", baseUrl: providerUrl, apiKey: providerKey, model: providerModel, priority: providerPriority });
       setProviderKey("");
+      setProviderModels([]);
+      setShowProviderForm(false);
       const result = await providerRequest({ action: "list" });
       setVaultProviders(result.providers ?? []);
       setNotice("Đã lưu provider an toàn trong vault.");
@@ -213,20 +225,39 @@ export function AISettingsPanel() {
       setLoading(false);
     }
   }
-  useEffect(() => { if (session) void providerRequest({ action: "list" }).then((result) => setVaultProviders(result.providers ?? [])).catch(() => undefined); }, [session, providerRequest]);
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    void providerRequest({ action: "list" }).then((result) => {
+      if (active) { setVaultProviders(result.providers ?? []); setProviderError(null); }
+    }).catch((error) => {
+      if (active) setProviderError(error instanceof Error ? error.message : "Không thể tải provider.");
+    }).finally(() => { if (active) setProviderLoading(false); });
+    return () => { active = false; };
+  }, [session, providerRequest]);
 
   if (!supabase) return <ConfigHint />;
-  if (!session) {
+  if (authReady && !session) {
     return <main className="min-h-[100dvh] bg-[var(--paper)] px-5 py-8 md:px-10 md:py-12"><div className="mx-auto max-w-2xl"><Link href={readerHref} className="inline-flex items-center gap-2 text-sm font-medium text-[var(--muted)] transition hover:text-[var(--jade)]"><CaretLeft size={18} /> Về không gian đọc</Link><section className="mt-10 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-6"><div className="flex items-center gap-3"><span className="grid size-10 place-items-center rounded-xl bg-[var(--jade-soft)] text-[var(--jade)]"><Key size={20} /></span><div><h2 className="font-semibold">Đăng nhập để mở Settings</h2><p className="mt-1 text-sm text-[var(--muted)]">Đăng nhập ở trang đọc bằng email và mật khẩu, rồi quay lại đây.</p></div></div><Link href={readerHref} className="mt-7 inline-flex rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white">Về trang đăng nhập</Link></section></div></main>;
   }
 
-  return (
-    <main className="min-h-[100dvh] bg-[var(--paper)] px-5 py-8 md:px-10 md:py-12">
-      <div className="mx-auto max-w-2xl">
-        <Link href={readerHref} className="inline-flex items-center gap-2 text-sm font-medium text-[var(--muted)] transition hover:text-[var(--jade)]"><CaretLeft size={18} /> Về không gian đọc</Link>
-        <header className="mt-12"><p className="text-sm font-semibold text-[var(--jade)]">CÀI ĐẶT CÁ NHÂN</p><h1 className="mt-3 text-4xl font-semibold tracking-tight">Không gian đọc</h1><p className="mt-4 max-w-xl text-[15px] leading-7 text-[var(--muted)]">Tùy chỉnh cách hiển thị truyện trên thiết bị này và chọn model dịch từ provider.</p></header>
+  const tabs = [
+    { id: "reader", label: "Đọc truyện", icon: TextAa },
+    { id: "translation", label: "Dịch AI", icon: Sparkle },
+    { id: "providers", label: "Provider", icon: Key },
+  ] as const;
 
-        <section className="mt-10 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-6 md:p-8">
+  return (
+    <main className="settings-shell workspace-shell">
+      <WorkspaceNav active="settings" readerHref={readerHref} />
+      <div className="settings-content">
+        <header className="workspace-heading"><h1>Cài đặt</h1><p>Giao diện đọc, ngân sách dịch và provider.</p></header>
+        <nav className="workspace-tabs" aria-label="Nhóm cài đặt">
+          {tabs.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={section === id} onClick={() => { setSection(id); setNotice(null); }}><Icon size={18} />{label}</button>)}
+        </nav>
+        {notice && <p className="workspace-feedback" role="status">{notice}</p>}
+
+        <section hidden={section !== "reader"} className="settings-panel">
           <div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--jade-soft)] text-[var(--jade)]"><TextAa size={21} weight="bold" /></span><div><h2 className="font-semibold">Chữ trong trang đọc</h2><p className="mt-1 text-sm leading-6 text-[var(--muted)]">Lựa chọn được lưu riêng trên thiết bị này.</p></div></div>
           <div className="mt-8 flex items-center justify-between"><label htmlFor="reader-font-size" className="text-sm font-medium">Cỡ chữ</label><output htmlFor="reader-font-size" className="text-sm font-semibold text-[var(--jade)]">{readerPreferences.fontSize}px</output></div>
           <div className="mt-4 grid grid-cols-[2.75rem_1fr_2.75rem] items-center gap-3"><button type="button" aria-label="Giảm cỡ chữ" disabled={readerPreferences.fontSize <= 16} onClick={() => updateReaderPreferences({ ...readerPreferences, fontSize: readerPreferences.fontSize - 1 })} className="grid size-11 place-items-center rounded-xl border border-[var(--line)] text-[var(--muted)] transition hover:border-[var(--jade)] hover:text-[var(--jade)] active:scale-[.97] disabled:opacity-35"><Minus size={17} weight="bold" /></button><input id="reader-font-size" type="range" min="16" max="28" step="1" value={readerPreferences.fontSize} onChange={(event) => updateReaderPreferences({ ...readerPreferences, fontSize: Number(event.target.value) })} className="w-full accent-[var(--jade)]" /><button type="button" aria-label="Tăng cỡ chữ" disabled={readerPreferences.fontSize >= 28} onClick={() => updateReaderPreferences({ ...readerPreferences, fontSize: readerPreferences.fontSize + 1 })} className="grid size-11 place-items-center rounded-xl border border-[var(--line)] text-[var(--muted)] transition hover:border-[var(--jade)] hover:text-[var(--jade)] active:scale-[.97] disabled:opacity-35"><Plus size={17} weight="bold" /></button></div>
@@ -243,21 +274,26 @@ export function AISettingsPanel() {
           <div className="mt-3 rounded-xl border border-[var(--line)] p-4"><div className="flex items-center justify-between gap-4"><div><p className="text-sm font-medium">Màu không gian đọc</p><p className="mt-1 text-xs leading-5 text-[var(--muted)]">Chỉ áp dụng trong trang đọc, lưu trên thiết bị này.</p></div><button type="button" onClick={() => updateReaderPreferences({ ...readerPreferences, backgroundColor: "#000000", textColor: "#ffffff" })} className="text-xs font-medium text-[var(--jade)]">Khôi phục mặc định</button></div><div className="mt-4 grid grid-cols-2 gap-3"><label className="grid gap-2 text-sm font-medium">Nền<input type="color" aria-label="Màu nền trang đọc" value={readerPreferences.backgroundColor} onChange={(event) => updateReaderPreferences({ ...readerPreferences, backgroundColor: event.target.value })} className="h-11 w-full cursor-pointer rounded-lg border border-[var(--line)] bg-transparent p-1" /></label><label className="grid gap-2 text-sm font-medium">Chữ<input type="color" aria-label="Màu chữ trang đọc" value={readerPreferences.textColor} onChange={(event) => updateReaderPreferences({ ...readerPreferences, textColor: event.target.value })} className="h-11 w-full cursor-pointer rounded-lg border border-[var(--line)] bg-transparent p-1" /></label></div><p className="mt-4 rounded-lg px-4 py-3 text-sm leading-7" style={{ backgroundColor: readerPreferences.backgroundColor, color: readerPreferences.textColor, fontFamily: readerFontStack(readerPreferences.font) }}>Mây đen phủ kín trời đêm, tâm niệm vẫn sáng như một ngọn đèn.</p></div>
         </section>
 
-        <section className="mt-6 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-6 md:p-8"><div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--jade-soft)] text-[var(--jade)]"><DownloadSimple size={20} weight="bold" /></span><div><h2 className="font-semibold">Cài Tàng Thư Các</h2><p className="mt-1 text-sm leading-6 text-[var(--muted)]">Mở như một app riêng từ Home Screen, giữ app shell để vào lại nhanh hơn khi mạng yếu.</p></div></div>{installed ? <p className="mt-6 text-sm font-medium text-[var(--jade)]">Đã cài trên thiết bị này.</p> : installPrompt ? <button onClick={() => void installApp()} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white active:scale-[.98]"><DownloadSimple size={18} /> Cài lên màn hình chính</button> : <p className="mt-6 text-xs leading-5 text-[var(--muted)]">Trên iPhone/iPad: mở menu Chia sẻ của Safari, chọn “Thêm vào Màn hình chính”. Trên Chrome/Android, nút cài sẽ xuất hiện khi trình duyệt cho phép.</p>}</section>
+        <section hidden={section !== "reader"} className="settings-panel"><div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--jade-soft)] text-[var(--jade)]"><DownloadSimple size={20} weight="bold" /></span><div><h2 className="font-semibold">Cài Tàng Thư Các</h2><p className="mt-1 text-sm leading-6 text-[var(--muted)]">Mở như một app riêng từ Home Screen, giữ app shell để vào lại nhanh hơn khi mạng yếu.</p></div></div>{installed ? <p className="mt-6 text-sm font-medium text-[var(--jade)]">Đã cài trên thiết bị này.</p> : installPrompt ? <button onClick={() => void installApp()} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white active:scale-[.98]"><DownloadSimple size={18} /> Cài lên màn hình chính</button> : <p className="mt-6 text-xs leading-5 text-[var(--muted)]">Trên iPhone/iPad: mở menu Chia sẻ của Safari, chọn “Thêm vào Màn hình chính”. Trên Chrome/Android, nút cài sẽ xuất hiện khi trình duyệt cho phép.</p>}</section>
 
-        <section className="mt-6 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-6 md:p-8">
+        <section hidden={section !== "translation"} className="settings-panel" aria-busy={loading || !authReady}>
           <div className="flex items-start gap-3"><span className="grid size-10 shrink-0 place-items-center rounded-xl bg-[var(--jade-soft)] text-[var(--jade)]"><Sparkle size={20} weight="fill" /></span><div><h2 className="font-semibold">Ngân sách & nhịp dịch</h2><p className="mt-1 text-sm leading-6 text-[var(--muted)]">Giới hạn này áp dụng cho mọi provider của bạn. Provider và model được chọn ở vault bên dưới.</p></div></div>
+          {!settings && (loading || !authReady) && <div className="workspace-placeholder mt-5" role="status" aria-label="Đang tải ngân sách" />}
+          {!settings && !loading && authReady && session && <button type="button" className="workspace-secondary mt-5" onClick={() => void loadAISettings(session.access_token)}>Tải lại ngân sách</button>}
           {settings && <AIBudgetPanel budget={settings.budget} dailyRequestLimit={dailyRequestLimit} dailyInputCharLimit={dailyInputCharLimit} translationsPerCron={translationsPerCron} translationMode={translationMode} prefetchChapters={prefetchChapters} setDailyRequestLimit={setDailyRequestLimit} setDailyInputCharLimit={setDailyInputCharLimit} setTranslationsPerCron={setTranslationsPerCron} setTranslationMode={setTranslationMode} setPrefetchChapters={setPrefetchChapters} disabled={loading} />}
-          {settings?.configured && <><label className="mt-8 block text-sm font-medium">Model mặc định cũ <span className="font-normal text-[var(--muted)]">(không bắt buộc)</span></label><select value={model} onChange={(event) => setModel(event.target.value)} disabled={loading} className="mt-2 w-full rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 outline-none focus:border-[var(--jade)] focus:ring-2 focus:ring-[var(--jade-soft)]"><option value="">Chỉ dùng Provider vault</option>{models.map((item) => <option value={item} key={item}>{item}</option>)}</select><p className="mt-2 text-xs leading-5 text-[var(--muted)]">Chỉ giữ lại để tương thích cấu hình cũ. Khi vault có Provider chính, Worker luôn ưu tiên vault.</p></>}
-          <button type="button" onClick={saveAISettings} disabled={loading} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white active:scale-[.98] disabled:opacity-50">{loading && <CircleNotch className="animate-spin" size={16} />} Lưu ngân sách dịch</button>
-          {notice && <p className="mt-6 flex items-start gap-2 rounded-xl bg-[var(--jade-soft)] px-4 py-3 text-sm leading-6 text-[var(--jade)]">{notice.includes("lỗi") ? <WarningCircle size={19} className="mt-0.5 shrink-0" /> : <CheckCircle size={19} className="mt-0.5 shrink-0" weight="fill" />}{notice}</p>}
+          {settings?.configured && <details className="settings-advanced" onToggle={(event) => { if (event.currentTarget.open) void loadLegacyModels(); }}><summary>Model mặc định cũ</summary><label className="mt-8 block text-sm font-medium">Model <span className="font-normal text-[var(--muted)]">(không bắt buộc)</span></label><select value={model} onChange={(event) => setModel(event.target.value)} disabled={loading || modelsLoading} className="mt-2 w-full rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 outline-none focus:border-[var(--jade)] focus:ring-2 focus:ring-[var(--jade-soft)]"><option value="">Chỉ dùng Provider vault</option>{model && !models.includes(model) && <option value={model}>{model}</option>}{models.map((item) => <option value={item} key={item}>{item}</option>)}</select><p className="mt-2 text-xs leading-5 text-[var(--muted)]">Chỉ giữ lại để tương thích cấu hình cũ. Khi vault có Provider chính, Worker luôn ưu tiên vault.</p></details>}
+          <button type="button" onClick={saveAISettings} disabled={loading || !settings} className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white active:scale-[.98] disabled:opacity-50">{loading && <CircleNotch className="animate-spin" size={16} />} Lưu ngân sách dịch</button>
         </section>
-        <section className="mt-6 rounded-2xl border border-[var(--line)] bg-[var(--panel)] p-6 md:p-8">
-          <h2 className="font-semibold">Provider vault</h2>
-          <p className="mt-1 text-sm leading-6 text-[var(--muted)]">Chỉ nhập Base URL và API key. App sẽ tự tải model; key được mã hoá trong Worker, không hiển thị lại và không đi vào database dưới dạng chữ thường.</p>
-          <div className="mt-5 grid gap-4">
-            <label className="grid gap-2 text-sm font-medium">Base URL<input value={providerUrl} onChange={(event) => setProviderUrl(event.target.value)} placeholder="https://api.example.com/v1" autoComplete="url" className="rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 font-normal outline-none focus:border-[var(--jade)]" /></label>
-            <label className="grid gap-2 text-sm font-medium">API key<input value={providerKey} onChange={(event) => setProviderKey(event.target.value)} type="password" placeholder="Nhập key để kết nối" autoComplete="off" className="rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 font-normal outline-none focus:border-[var(--jade)]" /></label>
+        <section hidden={section !== "providers"} className="settings-panel">
+          <div className="settings-panel__heading">
+            <div><h2 className="font-semibold">Provider dịch</h2><p className="mt-1 text-sm text-[var(--muted)]">Quản lý model chính và các provider dự phòng.</p></div>
+            <button type="button" className="workspace-secondary" aria-expanded={showProviderForm} onClick={() => setShowProviderForm((value) => !value)}>{showProviderForm ? "Đóng biểu mẫu" : "Thêm provider"}</button>
+          </div>
+          {providerError && <p role="alert" className="workspace-feedback">{providerError}</p>}
+          {providerLoading ? <div className="workspace-placeholder mt-5" role="status" aria-label="Đang tải provider" /> : !providerError && !vaultProviders.length && <p className="mt-5 text-sm text-[var(--muted)]">Chưa có provider trong vault.</p>}
+          <div hidden={!showProviderForm} className="settings-provider-form mt-5 gap-4">
+            <label className="grid gap-2 text-sm font-medium">Base URL<input value={providerUrl} onChange={(event) => { setProviderUrl(event.target.value); setProviderModels([]); }} placeholder="https://api.example.com/v1" autoComplete="url" className="rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 font-normal outline-none focus:border-[var(--jade)]" /></label>
+            <label className="grid gap-2 text-sm font-medium">API key<input value={providerKey} onChange={(event) => { setProviderKey(event.target.value); setProviderModels([]); }} type="password" placeholder="Nhập key để kết nối" autoComplete="off" className="rounded-xl border border-[var(--line)] bg-transparent px-4 py-3 font-normal outline-none focus:border-[var(--jade)]" /></label>
             <button type="button" disabled={loading || !providerUrl || !providerKey} onClick={() => void probeProvider()} className="inline-flex w-fit items-center gap-2 rounded-xl bg-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-white transition active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50">{loading && <CircleNotch className="animate-spin" size={16} />}{loading ? "Đang kiểm tra…" : "Kết nối & tải model"}</button>
             {providerModels.length > 0 && <div className="grid gap-4 rounded-xl border border-[var(--line)] p-4 sm:grid-cols-2"><label className="grid gap-2 text-sm font-medium">Model<select value={providerModel} onChange={(event) => setProviderModel(event.target.value)} className="rounded-xl border border-[var(--line)] bg-transparent px-3 py-2.5 font-normal outline-none focus:border-[var(--jade)]">{providerModels.map((item) => <option value={item} key={item}>{item}</option>)}</select></label><label className="grid gap-2 text-sm font-medium">Vai trò<select value={providerPriority} onChange={(event) => setProviderPriority(Number(event.target.value))} className="rounded-xl border border-[var(--line)] bg-transparent px-3 py-2.5 font-normal outline-none focus:border-[var(--jade)]"><option value={1}>Provider chính</option><option value={2}>Fallback 1</option><option value={3}>Fallback 2</option></select></label><button type="button" disabled={loading || !providerModel} onClick={() => void saveProvider()} className="sm:col-span-2 inline-flex w-fit items-center gap-2 rounded-xl border border-[var(--jade)] px-4 py-2.5 text-sm font-semibold text-[var(--jade)] transition hover:bg-[var(--jade-soft)] active:scale-[.98] disabled:cursor-not-allowed disabled:opacity-50">Lưu vào vault</button></div>}
           </div>

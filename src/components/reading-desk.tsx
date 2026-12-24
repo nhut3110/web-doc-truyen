@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Books, Eye, EyeSlash, GearSix, List, Minus, PictureInPicture, Plus, X } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, Books, CaretLeft, CaretRight, Eye, EyeSlash, GearSix, List, MagnifyingGlass, Minus, Pulse, PictureInPicture, Plus, X } from "@phosphor-icons/react";
 import { type Session } from "@supabase/supabase-js";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -16,6 +16,8 @@ import {
   rememberChapterDetail,
   rememberCurrentChapter,
   rememberLibrary,
+  rememberReadingProgress,
+  resumeChapterNumber,
   summaryFromDetail,
   writeLastReaderPath,
   type Book,
@@ -49,9 +51,12 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const [chapterId, setChapterId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ChapterDetail | null>(null);
   const [menu, setMenu] = useState(false);
+  const [chapterSearch, setChapterSearch] = useState("");
+  const [chapterPage, setChapterPage] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [indexLoading, setIndexLoading] = useState(true);
   const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [prefetchCycle, setPrefetchCycle] = useState(0);
   const [pageVisible, setPageVisible] = useState(true);
@@ -62,7 +67,6 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const preferences = useSyncExternalStore(subscribeReaderPreferences, readerPreferencesSnapshot, readerPreferencesServerSnapshot);
   const chapterIdRef = useRef<string | null>(null);
   const chaptersRef = useRef<ChapterSummary[]>([]);
-  const pathnameRef = useRef(pathname);
   const initialChapterNumberRef = useRef(initialChapterNumber);
   const autoKey = useRef<string | null>(null);
   const autoRunning = useRef(false);
@@ -77,15 +81,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const tapScrollStartPoint = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
-    pathnameRef.current = pathname;
-  }, [pathname]);
-
-  useEffect(() => {
     if (!supabase) return;
-    void supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setAuthReady(true);
-    });
     const { data } = supabase.auth.onAuthStateChange((_, next) => {
       setSession(next);
       setAuthReady(true);
@@ -146,21 +142,22 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     return () => document.removeEventListener("visibilitychange", syncVisibility);
   }, []);
 
+  const readerUserId = session?.user.id;
   useEffect(() => {
-    if (!supabase || !session) return;
+    if (!supabase || !readerUserId) return;
     let active = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => void (async () => {
-      const userId = session.user.id;
+      const userId = readerUserId;
       const cacheCandidate = readReaderCache(userId);
       const cached = cacheCandidate && (!initialBookId || cacheCandidate.book.id === initialBookId) ? cacheCandidate : null;
-      const requestedNumber = routeChapterNumber(pathnameRef.current) ?? initialChapterNumberRef.current;
       // Resolve the server resume point before painting cache. A stale cache
       // used to visibly flash chapter 3142 before correcting itself to 3150.
       setIndexLoading(true);
 
       const selectedBookQuery = initialBookId
-        ? await supabase.from("books").select("id,title,last_read_external_id,last_read_number").eq("id", initialBookId).single()
-        : await supabase.from("books").select("id,title,last_read_external_id,last_read_number").order("created_at").limit(1).single();
+        ? await supabase.from("books").select("id,title,last_read_external_id,last_read_number,updated_at").eq("id", initialBookId).single()
+        : await supabase.from("books").select("id,title,last_read_external_id,last_read_number,updated_at").order("created_at").limit(1).single();
       if (!active) return;
       if (selectedBookQuery.error || !selectedBookQuery.data) {
         setNotice(selectedBookQuery.error?.message ?? "Không tìm thấy truyện.");
@@ -169,9 +166,13 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
       }
 
       const selectedBook = selectedBookQuery.data as Book;
-      if (cached) {
+      const requestedNumber = routeChapterNumber(window.location.pathname) ?? initialChapterNumberRef.current;
+      const resumeNumber = resumeChapterNumber(userId, selectedBook);
+      const targetNumber = requestedNumber ?? resumeNumber;
+      const useCachedIndex = cached && (!targetNumber || cached.chapters.some((chapter) => chapter.chapter_number === targetNumber));
+      if (useCachedIndex) {
         const cachedPreferredNumber = requestedNumber
-          ?? selectedBook.last_read_number
+          ?? resumeNumber
           ?? cached.currentNumber
           ?? cached.book.last_read_number;
         const cachedSelected = findChapter(cached.chapters, cachedPreferredNumber, selectedBook.last_read_external_id ?? cached.book.last_read_external_id);
@@ -183,27 +184,60 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
         setContentLoading(!cachedDetail);
         setIndexLoading(false);
       }
-      const { data: chapterData, error: chapterError } = await supabase
+      const chapterFields = "id,external_id,chapter_number,title,translation_status,translation_progress,translation_error";
+      const pageSize = 500;
+      const chapterQuery = (offset: number, first = false) => supabase
         .from("chapters")
-        .select("id,external_id,chapter_number,title,translation_status,translation_progress,translation_error")
+        .select(chapterFields, first ? { count: "exact" } : undefined)
         .eq("book_id", selectedBook.id)
-        .order("chapter_number");
+        .order("chapter_number")
+        .order("id")
+        .range(offset, offset + pageSize - 1)
+        .abortSignal(controller.signal);
+      let indexResolved = false;
+      const firstPageRequest = chapterQuery(0, true).then((result) => result);
+      if (!useCachedIndex && targetNumber) {
+        void supabase.from("chapters").select(chapterFields).eq("book_id", selectedBook.id)
+          .eq("chapter_number", targetNumber).limit(1).abortSignal(controller.signal).maybeSingle()
+          .then(({ data }) => {
+            if (!active || indexResolved || !data || (routeChapterNumber(window.location.pathname) ?? targetNumber) !== targetNumber) return;
+            const chapter = data as ChapterSummary;
+            const cachedDetail = readCachedDetail(userId, chapter.id);
+            setBook(selectedBook);
+            setChapters([chapter]);
+            setChapterId(chapter.id);
+            setDetail(cachedDetail);
+            setContentLoading(!cachedDetail);
+            replaceReaderUrl(chapter.chapter_number, selectedBook.id);
+          });
+      }
+      const firstPage = await firstPageRequest;
+      const next = (firstPage.data ?? []) as ChapterSummary[];
+      let chapterError = firstPage.error;
+      if (!chapterError && active) {
+        const total = firstPage.count ?? next.length;
+        const stride = next.length || pageSize;
+        for (let offset = stride; offset < total && active; offset += stride * 4) {
+          const offsets = Array.from({ length: 4 }, (_, index) => offset + index * stride).filter((index) => index < total);
+          const pages = await Promise.all(offsets.map((index) => chapterQuery(index)));
+          chapterError = pages.find((page) => page.error)?.error ?? null;
+          if (chapterError) break;
+          for (const page of pages) next.push(...(page.data ?? []) as ChapterSummary[]);
+        }
+      }
       if (!active) return;
+      indexResolved = true;
       if (chapterError) {
-        setNotice(chapterError.message);
+        setNotice("Không tải được mục lục. Hãy tải lại trang để thử lại.");
         setIndexLoading(false);
         return;
       }
 
-      const next = (chapterData ?? []) as ChapterSummary[];
-      // An explicit chapter URL is the current navigation target. The
-      // library links to the server's last-read chapter when no URL is given.
-      const preferredNumber = routeChapterNumber(window.location.pathname)
-        ?? initialChapterNumberRef.current
-        ?? selectedBook.last_read_number
-        ?? cached?.currentNumber
-        ?? null;
-      const selected = findChapter(next, preferredNumber, selectedBook.last_read_external_id);
+      const explicitNumber = routeChapterNumber(window.location.pathname) ?? initialChapterNumberRef.current;
+      const selected = explicitNumber
+        ? next.find((chapter) => chapter.chapter_number === explicitNumber) ?? null
+        : findChapter(next, resumeChapterNumber(userId, selectedBook) ?? cached?.currentNumber ?? null, selectedBook.last_read_external_id);
+      if (explicitNumber && !selected) setNotice(`Không tìm thấy chương ${explicitNumber} trong truyện này.`);
       setBook(selectedBook);
       setChapters(next);
       setChapterId(selected?.id ?? null);
@@ -212,6 +246,9 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
         if (cachedDetail) {
           setDetail(cachedDetail);
           setContentLoading(false);
+        } else if (chapterIdRef.current !== selected.id) {
+          setDetail(null);
+          setContentLoading(true);
         }
       }
       setIndexLoading(false);
@@ -221,12 +258,13 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
 
     return () => {
       active = false;
+      controller.abort();
       window.clearTimeout(timer);
     };
-  }, [initialBookId, session, supabase]);
+  }, [initialBookId, readerUserId, supabase]);
 
   useEffect(() => {
-    const number = routeChapterNumber(pathname);
+    const number = routeChapterNumber(window.location.pathname);
     if (!number || !chapters.length) return;
     const selected = chapters.find((chapter) => chapter.chapter_number === number);
     if (selected && selected.id !== chapterIdRef.current) setChapterId(selected.id);
@@ -234,6 +272,23 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
 
   const currentIndex = chapters.findIndex((chapter) => chapter.id === chapterId);
   const current = currentIndex >= 0 ? chapters[currentIndex] : null;
+  const chapterPageSize = 60;
+  const filteredChapters = useMemo(() => {
+    const query = chapterSearch.trim().toLocaleLowerCase("vi");
+    if (!query) return chapters;
+    if (/^\d+$/.test(query)) return chapters.filter((chapter) => chapter.chapter_number === Number(query));
+    return chapters.filter((chapter) => cleanTitle(chapter.title).toLocaleLowerCase("vi").includes(query));
+  }, [chapterSearch, chapters]);
+  const chapterPageCount = Math.max(1, Math.ceil(filteredChapters.length / chapterPageSize));
+  const visibleChapterPage = Math.min(chapterPageCount - 1, chapterPage ?? Math.max(0, Math.floor(currentIndex / chapterPageSize)));
+  useEffect(() => {
+    if (!menu) return;
+    function closeOnEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenu(false);
+    }
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [menu]);
   const pendingChapterIds = useMemo(() => chapters
     .slice(Math.max(currentIndex, 0), Math.max(currentIndex, 0) + 3)
     .filter((chapter) => chapter.translation_status === "queued" || chapter.translation_status === "translating")
@@ -338,6 +393,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     }
 
     if (display && chapterIdRef.current === chapter.id) {
+      setContentError(false);
       setDetail(cached ?? null);
       setContentLoading(!cached);
     }
@@ -347,8 +403,10 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
       : await supabase.from("chapters").select("id,external_id,chapter_number,title,translation_status,translated_text").eq("id", chapter.id).single();
     const { data, error } = response;
     if (error || !data) {
-      setNotice(error?.message ?? "Không tải được nội dung chương.");
-      if (display && chapterIdRef.current === chapter.id) setContentLoading(false);
+      if (display && chapterIdRef.current === chapter.id) {
+        setContentError(!cached);
+        setContentLoading(false);
+      }
       return null;
     }
     // The compact ready/realtime query intentionally omits drafts. Merge it
@@ -431,21 +489,29 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     };
   }, [current, session]);
 
+  const progressBookId = book?.id;
+  const progressNumber = current?.chapter_number;
+  const progressExternalId = current?.external_id;
+  const progressUserId = session?.user.id;
   useEffect(() => {
-    if (!current || !book || !session) return;
-    rememberCurrentChapter(session.user.id, current.chapter_number, book.id);
-    writeLastReaderPath(current.chapter_number, book.id);
-    void fetch(`/api/books/${book.id}/progress`, {
+    if (!progressBookId || !progressNumber || !progressExternalId || !progressUserId) return;
+    if (window.location.pathname !== readerPath(progressNumber, progressBookId)) return;
+    const readAt = new Date().toISOString();
+    rememberReadingProgress(progressUserId, progressBookId, progressNumber, readAt);
+    rememberCurrentChapter(progressUserId, progressNumber, progressBookId);
+    void fetch(`/api/books/${progressBookId}/progress`, {
       method: "PUT",
       headers: headers(),
-      body: JSON.stringify({ externalId: current.external_id, chapterNumber: current.chapter_number, readAt: new Date().toISOString() }),
-    }).then(async (response) => {
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        setNotice(payload.error ?? "Không lưu được tiến độ đọc.");
+      keepalive: true,
+      body: JSON.stringify({ externalId: progressExternalId, chapterNumber: progressNumber, readAt }),
+    }).then((response) => {
+      if (!response.ok) throw new Error("Progress request failed");
+    }).catch(() => {
+      if (window.location.pathname === readerPath(progressNumber, progressBookId)) {
+        setNotice("Chưa đồng bộ được tiến độ đọc với máy chủ.");
       }
     });
-  }, [current, book, session, headers]);
+  }, [progressBookId, progressNumber, progressExternalId, progressUserId, pathname, headers]);
 
   const requestTranslation = useCallback(async (chapter: ChapterSummary, windowChapterIds?: string[], manualRetry = false): Promise<TranslationResult> => {
     try {
@@ -505,7 +571,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   }, [current, currentIndex, loadChapterDetail, pageVisible, pendingChapterIds, pendingChapterKey, preferences.dataSaver, realtimeConnected, session, supabase]);
 
   useEffect(() => {
-    if (!current || !book || !session || currentIndex < 0) return;
+    if (!current || !book || !session || currentIndex < 0 || indexLoading) return;
     const key = `${book.id}:${current.id}`;
     if (autoKey.current === key || autoRunning.current) return;
     autoKey.current = key;
@@ -526,9 +592,9 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
         // Ping even when the visible chapter is already translated: continuous
         // mode uses it to seed the nearest untranslated successor.
         if (currentChapter) await requestTranslation(currentChapter, windowChapters.map((chapter) => chapter.id));
-        if (currentChapter) await loadChapterDetail(currentChapter, { force: currentChapter.translation_status === "ready", display: true });
+        if (currentChapter && currentChapter.translation_status !== "ready" && chapterIdRef.current === currentChapter.id) await loadChapterDetail(currentChapter, { force: true, display: true });
         const nextChapter = windowChapters[1];
-        if (nextChapter?.translation_status === "ready") await loadChapterDetail(nextChapter, { force: true, display: false });
+        if (nextChapter?.translation_status === "ready" && chapterIdRef.current === currentChapter?.id) await loadChapterDetail(nextChapter, { display: false });
       } catch (error) {
         setNotice(error instanceof Error ? error.message : "Không thể giữ cửa sổ dịch N đến N+2.");
       } finally {
@@ -536,17 +602,19 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
         setPrefetchCycle((cycle) => cycle + 1);
       }
     })();
-  }, [current, book, session, currentIndex, chapters, loadChapterDetail, preferences.dataSaver, requestTranslation, prefetchCycle]);
+  }, [current, book, session, currentIndex, chapters, loadChapterDetail, preferences.dataSaver, requestTranslation, prefetchCycle, indexLoading]);
 
   function openChapter(chapter: ChapterSummary) {
     if (!chapter.chapter_number) return;
     const cached = session ? readCachedDetail(session.user.id, chapter.id) : null;
     setDetail(cached);
+    setContentError(false);
     setContentLoading(!cached);
     setChapterId(chapter.id);
     setNotice(null);
     setMenu(false);
     const nextPath = readerPath(chapter.chapter_number, book?.id ?? initialBookId);
+    if (session && book) rememberReadingProgress(session.user.id, book.id, chapter.chapter_number, new Date().toISOString());
     writeLastReaderPath(chapter.chapter_number, book?.id ?? initialBookId);
     window.history.pushState(null, "", nextPath);
     window.scrollTo({ top: 0, behavior: "auto" });
@@ -664,6 +732,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     setBusy(false);
   }
 
+  if (!supabase) return <EmptyLibrary notice="Kiểm tra cấu hình Supabase của ứng dụng." />;
   if (!authReady) return <ReaderSkeleton />;
   if (!session) return <Login email={email} password={password} busy={busy} notice={notice} setEmail={setEmail} setPassword={setPassword} submit={login} />;
   if (indexLoading && !chapters.length) return <ReaderSkeleton />;
@@ -676,13 +745,14 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   return (
     <main className="reader-shell" style={readerColorStyle}>
       <header className="reader-topbar">
-        <button aria-label="Mở mục lục" onClick={() => setMenu(true)} className="reader-icon-button"><List size={20} /></button>
-        <p className="reader-topbar__title">{book?.title}</p>
-        <span className="reader-topbar__actions">
-          <Link aria-label="Thư viện" href="/" onClick={preserveReaderPosition} className="reader-icon-button"><Books size={19} /></Link>
-          {pipSupported && <button aria-label="Mở cửa sổ đọc nổi" title="Mở cửa sổ đọc nổi" onClick={() => void openFloatingReader()} className="reader-icon-button"><PictureInPicture size={19} /></button>}
-          <button aria-label="Cài đặt" title={pipRoot ? "Mở Cài đặt ở tab mới để giữ cửa sổ đọc nổi" : "Cài đặt"} onClick={openSettings} className="reader-icon-button"><GearSix size={19} /></button>
-        </span>
+        <Link aria-label="Thư viện" title="Thư viện" href="/" onClick={preserveReaderPosition} className="reader-icon-button"><Books size={20} weight="duotone" /></Link>
+        <div className="reader-topbar__identity"><p className="reader-topbar__title">{book?.title}</p>{current && <small>Chương {current.chapter_number}</small>}</div>
+        <nav className="reader-topbar__actions" aria-label="Công cụ đọc">
+          {book && <Link aria-label="Theo dõi dịch" title="Theo dõi dịch" href={`/books/${book.id}/monitor`} onClick={preserveReaderPosition} className="reader-icon-button reader-monitor-link"><Pulse size={19} /></Link>}
+          {pipSupported && <button aria-label="Mở cửa sổ đọc nổi" title="Mở cửa sổ đọc nổi" onClick={() => void openFloatingReader()} className="reader-icon-button reader-pip-toggle"><PictureInPicture size={19} /></button>}
+          <button aria-label="Cài đặt" title="Cài đặt" onClick={openSettings} className="reader-icon-button"><GearSix size={19} /></button>
+          <button aria-label="Mở mục lục" aria-expanded={menu} title="Mục lục" onClick={() => { setChapterSearch(""); setChapterPage(null); setMenu(true); }} className="reader-icon-button reader-toc-toggle"><List size={19} /><span>Mục lục</span></button>
+        </nav>
       </header>
       <div className="reader-progress" aria-hidden="true"><span style={{ transform: `scaleX(${readingProgress / 100})` }} /></div>
 
@@ -718,8 +788,9 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
             </div>
           )}
 
-          {contentLoading && !renderedDetail
-            ? <ContentSkeleton />
+          {contentError && !renderedDetail
+            ? <div className="reader-notice" role="alert"><p>Không tải được nội dung chương.</p><button type="button" className="reader-primary-action mt-3" onClick={() => void loadChapterDetail(current, { force: true })}>Tải lại nội dung</button></div>
+            : contentLoading && !renderedDetail ? <ContentSkeleton />
             : <article
                 className="reader-content whitespace-pre-line"
                 style={{
@@ -741,7 +812,8 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
           {current.translation_status !== "ready" && renderedDetail?.translation_error && <p className="reader-notice">{renderedDetail.translation_error}</p>}
           {current.translation_status === "translating" && <p className="reader-recovery-hint">Nếu tiến độ không đổi quá 2 phút, bấm “Khôi phục checkpoint”. Phần đã dịch sẽ được giữ lại.</p>}
 
-          <nav className="reader-nav">
+          {indexLoading && <p className="reader-chapter-state" role="status">Đang cập nhật mục lục…</p>}
+          <nav className="reader-nav" aria-label="Chuyển chương">
             <NavButton disabled={currentIndex <= 0} click={() => openChapter(chapters[currentIndex - 1])}><ArrowLeft /> Chương trước</NavButton>
             <NavButton right disabled={currentIndex >= chapters.length - 1} click={() => openChapter(chapters[currentIndex + 1])}>Chương sau <ArrowRight /></NavButton>
           </nav>
@@ -751,14 +823,20 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
 
       {menu && (
         <div className="reader-scrim" onClick={() => setMenu(false)}>
-          <aside onClick={(event) => event.stopPropagation()} className="reader-drawer">
+          <aside onClick={(event) => event.stopPropagation()} className="reader-drawer" role="dialog" aria-modal="true" aria-label="Mục lục">
             <div className="reader-drawer__header">
               <div className="flex items-center justify-between"><div><h2 className="reader-drawer__heading">Mục lục</h2><p className="reader-drawer__count">{chapters.length.toLocaleString("vi-VN")} chương</p></div><button aria-label="Đóng" onClick={() => setMenu(false)} className="reader-icon-button"><X size={20} /></button></div>
-              {current && <div className="reader-drawer__current"><strong>Đang đọc</strong><span className="mx-2 opacity-40">/</span>Chương {current.chapter_number}</div>}
+              <label className="workspace-search reader-drawer__search"><MagnifyingGlass size={18} /><input type="search" aria-label="Tìm chương" placeholder="Số chương hoặc tiêu đề" value={chapterSearch} onChange={(event) => { setChapterSearch(event.target.value); setChapterPage(0); }} /></label>
+              <div className="reader-drawer__pages">
+                <button type="button" className="reader-icon-button" aria-label="Trang mục lục trước" disabled={visibleChapterPage === 0} onClick={() => setChapterPage(visibleChapterPage - 1)}><CaretLeft size={16} /></button>
+                <span>Trang {visibleChapterPage + 1} / {chapterPageCount}</span>
+                <button type="button" className="reader-icon-button" aria-label="Trang mục lục sau" disabled={visibleChapterPage >= chapterPageCount - 1} onClick={() => setChapterPage(visibleChapterPage + 1)}><CaretRight size={16} /></button>
+              </div>
             </div>
-            <div className="reader-drawer__list">
+            <div className="reader-drawer__list" key={visibleChapterPage}>
               <div className="space-y-1">
-                {chapters.map((chapter) => {
+                {!filteredChapters.length && <p className="reader-drawer__count">Không tìm thấy chương.</p>}
+                {filteredChapters.slice(visibleChapterPage * chapterPageSize, (visibleChapterPage + 1) * chapterPageSize).map((chapter) => {
                   const active = chapter.id === current?.id;
                   const status = chapter.translation_status === "ready" ? "Đã dịch" : chapter.translation_status === "translating" ? `Đang dịch ${chapter.translation_progress ?? 1}%` : chapter.translation_status === "queued" ? (chapter.translation_error ? "Đang chờ thử lại" : "Đang chờ lượt dịch") : chapter.translation_status === "failed" ? "Cần thử lại" : "Chưa dịch";
                   const statusStyle = chapter.translation_status === "ready"
@@ -786,6 +864,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
               </div>
             </div>
             <div className="reader-drawer__footer">
+            {book && <Link href={`/books/${book.id}/monitor`} onClick={preserveReaderPosition} className="reader-drawer__monitor"><Pulse size={18} /> Theo dõi dịch</Link>}
             <button disabled={busy || !current || current?.translation_status === "ready"} onClick={() => void translate()} className="reader-primary-action">
               {busy ? "Đang kiểm tra…" : current?.translation_status === "translating" ? "Khôi phục checkpoint" : current?.translation_status === "queued" ? "Đánh thức hàng dịch" : current?.translation_status === "failed" ? "Khôi phục checkpoint" : "Dịch chương này"}
             </button>
@@ -918,7 +997,7 @@ function readPipFontSize() {
 }
 
 function routeChapterNumber(pathname: string) {
-  const match = pathname.match(/^\/chapters\/(\d+)\/?$/);
+  const match = pathname.match(/^\/(?:books\/[^/]+\/)?chapters\/(\d+)\/?$/);
   return match ? Number(match[1]) : null;
 }
 

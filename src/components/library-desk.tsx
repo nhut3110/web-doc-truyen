@@ -1,11 +1,12 @@
 "use client";
 
-import { BookOpen, FileArrowUp, Globe, Plus, Pulse } from "@phosphor-icons/react";
+import { ArrowRight, BookOpen, FileArrowUp, Globe, MagnifyingGlass, Plus, Pulse, X } from "@phosphor-icons/react";
 import type { Session } from "@supabase/supabase-js";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { parseEpub } from "@/lib/epub-import";
+import { WorkspaceNav } from "@/components/workspace-nav";
+import { resumeChapterNumber } from "@/lib/reader-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 
 type Book = { id: string; title: string; source_domain: string; last_read_number: number | null; updated_at: string };
@@ -15,26 +16,39 @@ export function LibraryDesk() {
   const router = useRouter();
   const [session, setSession] = useState<Session | null>(null);
   const [ready, setReady] = useState(false);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "error">("loading");
+  const [reload, setReload] = useState(0);
+  const [search, setSearch] = useState("");
   const [books, setBooks] = useState<Book[]>([]);
   const [dialog, setDialog] = useState<"url" | "epub" | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const importDialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!supabase) return;
-    void supabase.auth.getSession().then(({ data }) => { setSession(data.session); setReady(true); });
-    const { data } = supabase.auth.onAuthStateChange((_, next) => { setSession(next); setReady(true); });
+    const { data } = supabase.auth.onAuthStateChange((_, next) => {
+      setSession(next);
+      setReady(true);
+    });
     return () => data.subscription.unsubscribe();
   }, [supabase]);
+  const userId = session?.user.id;
   useEffect(() => {
-    if (!supabase || !session) return;
-    void supabase.from("books").select("id,title,source_domain,last_read_number,updated_at").order("updated_at", { ascending: false }).then(({ data, error }) => {
-      if (error) setNotice(error.message);
-      else setBooks((data ?? []) as Book[]);
+    if (!supabase || !userId) return;
+    const controller = new AbortController();
+    void supabase.from("books").select("id,title,source_domain,last_read_number,updated_at").eq("owner_id", userId).order("updated_at", { ascending: false }).abortSignal(controller.signal).then(({ data, error }) => {
+      if (controller.signal.aborted) return;
+      if (error) setLoadState("error");
+      else {
+        setBooks((data ?? []) as Book[]);
+        setLoadState("ready");
+      }
     });
-  }, [session, supabase]);
+    return () => controller.abort();
+  }, [userId, reload, supabase]);
 
   const tokenHeaders = () => ({ authorization: `Bearer ${session?.access_token ?? ""}`, "content-type": "application/json" });
   const startUrlImport = async () => {
@@ -49,6 +63,8 @@ export function LibraryDesk() {
   const importEpub = async (file: File) => {
     setBusy(true); setNotice(null);
     try {
+      setNotice("Đang đọc tệp EPUB…");
+      const { parseEpub } = await import("@/lib/epub-import");
       const epub = await parseEpub(file);
       const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
       const importKey = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -67,7 +83,73 @@ export function LibraryDesk() {
     } catch (error) { setNotice(error instanceof Error ? error.message : "Không thể nhập EPUB."); setBusy(false); }
   };
 
-  if (!ready) return <main className="library-shell"><p>Đang mở thư khố…</p></main>;
-  if (!session) return <main className="library-shell"><section className="library-empty"><h1>Đăng nhập để mở thư khố</h1><p>Quay lại trang đọc để đăng nhập.</p><Link href="/chapters/3047" className="library-action">Mở trang đọc</Link></section></main>;
-  return <main className="library-shell"><header className="library-header"><div><p className="library-eyebrow">Tàng Thư Các</p><h1>Thư viện của bạn</h1><p>Chọn một bộ để đọc tiếp, hoặc nhập nguồn mới.</p></div><button onClick={() => setDialog("url")} className="library-action"><Plus size={18} /> Thêm truyện</button></header><section className="library-grid">{books.map((book) => <article key={book.id} className="library-book"><Link href={`/books/${book.id}${book.last_read_number ? `/chapters/${book.last_read_number}` : ""}`} className="library-book__read"><span className="library-book__mark"><BookOpen size={23} /></span><span className="library-book__source">{book.source_domain === "epub" ? "EPUB cá nhân" : book.source_domain}</span><strong>{book.title}</strong><small>{book.last_read_number ? `Đọc tiếp chương ${book.last_read_number}` : "Bắt đầu đọc"}</small></Link><Link href={`/books/${book.id}/monitor`} className="library-book__monitor"><Pulse size={16} /> Theo dõi</Link></article>)}{!books.length && <div className="library-empty"><h2>Thư viện đang trống</h2><p>Nhập từ một URL chương hoặc một tệp EPUB của bạn.</p></div>}</section>{notice && <p className="library-notice">{notice}</p>}{dialog && <div className="library-scrim" onClick={() => !busy && setDialog(null)}><section className="library-dialog" onClick={(event) => event.stopPropagation()}><button className="library-close" onClick={() => !busy && setDialog(null)}>×</button><p className="library-eyebrow">Nhập truyện</p><h2>Thêm vào thư viện</h2><div className="library-import-options"><button onClick={() => setDialog("url")} className={dialog === "url" ? "is-active" : ""}><Globe size={20} /> Từ website</button><button onClick={() => setDialog("epub")} className={dialog === "epub" ? "is-active" : ""}><FileArrowUp size={20} /> Tệp EPUB</button></div>{dialog === "url" ? <><label>URL của một chương</label><input value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://..." /><p>Hiện hỗ trợ m.xsw.tw và Piaotia. Crawler sẽ lấy mốc chương này trước.</p><button disabled={busy || !url} onClick={() => void startUrlImport()} className="library-action">{busy ? "Đang nhập…" : "Nhập từ website"}</button></> : <><input ref={fileInput} onChange={(event) => { const file = event.target.files?.[0]; if (file) void importEpub(file); }} accept=".epub,application/epub+zip" type="file" hidden /><p>EPUB được tách chương ngay trên máy của bạn; chỉ văn bản chương mới được gửi vào thư viện riêng tư.</p><button disabled={busy} onClick={() => fileInput.current?.click()} className="library-action">{busy ? "Đang tách & nhập…" : "Chọn tệp EPUB"}</button><p className="library-muted">PDF, MOBI và AZW3 sẽ bổ sung sau: PDF được giữ nguyên tài liệu, còn MOBI/AZW3 cần bộ chuyển đổi an toàn.</p></>}</section></div>}</main>;
+  function openImport() {
+    setNotice(null);
+    setDialog("url");
+    importDialog.current?.showModal();
+  }
+
+  function closeImport() {
+    importDialog.current?.close();
+    setDialog(null);
+  }
+
+  const query = search.trim().toLocaleLowerCase("vi");
+  const filtered = books.filter((book) => `${book.title} ${book.source_domain}`.toLocaleLowerCase("vi").includes(query));
+  return (
+    <main className="library-shell workspace-shell">
+      <WorkspaceNav active="library" />
+      <header className="library-header">
+        <div><h1>Thư viện</h1><p>Đọc tiếp truyện đang mở hoặc thêm một bộ mới.</p></div>
+        {session && <button type="button" onClick={openImport} className="library-action"><Plus size={20} /> Thêm truyện</button>}
+      </header>
+
+      {!supabase ? <section className="library-empty"><h2>Chưa kết nối thư viện</h2><p>Kiểm tra cấu hình Supabase của ứng dụng.</p></section>
+        : !ready || (session && loadState === "loading") ? <div className="library-grid" role="status" aria-label="Đang tải thư viện">{[1, 2, 3].map((item) => <div key={item} className="workspace-placeholder" />)}</div>
+        : !session ? <section className="library-empty"><h2>Đăng nhập vào thư viện</h2><p>Đăng nhập để mở thư viện và tiếp tục đọc.</p><Link href="/chapters/3047" className="library-action">Đăng nhập <ArrowRight size={17} /></Link></section>
+        : loadState === "error" ? <section className="library-empty" role="alert"><h2>Không tải được thư viện</h2><button type="button" className="library-action" onClick={() => { setLoadState("loading"); setReload((value) => value + 1); }}>Thử lại</button></section>
+        : !books.length ? <section className="library-empty"><BookOpen size={28} /><h2>Thư viện đang trống</h2><p>Thêm một URL chương hoặc chọn tệp EPUB.</p><button type="button" onClick={openImport} className="library-action"><Plus size={18} /> Thêm truyện</button></section>
+        : <>
+            <div className="library-toolbar">
+              <h2>{query ? `${filtered.length} kết quả` : `${books.length} truyện`}</h2>
+              <label className="workspace-search"><MagnifyingGlass size={18} aria-hidden="true" /><input type="search" aria-label="Tìm truyện" placeholder="Tìm trong thư viện" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+            </div>
+            <section className="library-grid" aria-label="Danh sách truyện">
+              {filtered.map((book) => {
+                const chapter = resumeChapterNumber(session.user.id, book);
+                return <article key={book.id} className="library-book">
+                  <Link href={`/books/${book.id}`} className="library-book__read">
+                    <span className="library-book__mark"><BookOpen size={23} weight="duotone" /></span>
+                    <span className="library-book__source">{book.source_domain === "epub" ? "EPUB" : book.source_domain}</span>
+                    <strong>{book.title}</strong>
+                    <small>{chapter ? `Đọc tiếp · Chương ${chapter}` : "Bắt đầu đọc"} <ArrowRight size={16} /></small>
+                  </Link>
+                  <Link href={`/books/${book.id}/monitor`} className="library-book__monitor" aria-label={`Theo dõi ${book.title}`}><Pulse size={16} /> Theo dõi</Link>
+                </article>;
+              })}
+            </section>
+            {!filtered.length && <p className="library-empty">Không tìm thấy truyện khớp với “{search}”.</p>}
+          </>}
+
+      <dialog ref={importDialog} className="library-dialog" aria-labelledby="import-title" onCancel={(event) => { event.preventDefault(); if (!busy) closeImport(); }}>
+        <button type="button" aria-label="Đóng" className="library-close" disabled={busy} onClick={closeImport}><X size={18} /></button>
+        <h2 id="import-title">Thêm truyện</h2>
+        <div className="library-import-options" aria-label="Nguồn truyện">
+          <button type="button" disabled={busy} aria-pressed={dialog === "url"} onClick={() => setDialog("url")} className={dialog === "url" ? "is-active" : ""}><Globe size={20} /> Website</button>
+          <button type="button" disabled={busy} aria-pressed={dialog === "epub"} onClick={() => setDialog("epub")} className={dialog === "epub" ? "is-active" : ""}><FileArrowUp size={20} /> Tệp EPUB</button>
+        </div>
+        {dialog === "url" ? <form onSubmit={(event) => { event.preventDefault(); if (!busy) void startUrlImport(); }}>
+          <label htmlFor="chapter-url">URL của một chương</label>
+          <input id="chapter-url" type="url" required disabled={busy} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://…" />
+          <p>Hỗ trợ m.xsw.tw và Piaotia.</p>
+          <button disabled={busy || !url.trim()} className="library-action">{busy ? "Đang nhập…" : "Nhập từ website"}</button>
+        </form> : dialog === "epub" && <>
+          <input ref={fileInput} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importEpub(file); }} accept=".epub,application/epub+zip" type="file" hidden />
+          <p>Chọn tệp để tách chương và đưa vào thư viện.</p>
+          <button type="button" disabled={busy} onClick={() => fileInput.current?.click()} className="library-action">{busy ? "Đang nhập EPUB…" : "Chọn tệp EPUB"}</button>
+        </>}
+        {notice && <p className="library-notice" role={busy ? "status" : "alert"}>{notice}</p>}
+      </dialog>
+    </main>
+  );
 }
