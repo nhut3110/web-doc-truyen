@@ -4,21 +4,21 @@
  * contrast: pass (40–41) · slop: pass (42–49) · responsive: pass (34, 49–57)
  */
 :root {
-  --reader-paper: oklch(14% 0.012 155);
-  --reader-paper-raised: oklch(17% 0.014 155);
-  --reader-paper-overlay: oklch(12% 0.012 155 / 0.82);
-  --reader-rule: oklch(31% 0.014 155);
-  --reader-rule-strong: oklch(43% 0.018 155);
-  --reader-ink: oklch(94% 0.01 100);
-  --reader-copy: oklch(88% 0.012 100);
-  --reader-muted: oklch(69% 0.014 155);
-  --reader-faint: oklch(49% 0.014 155);
-  --reader-accent: oklch(80% 0.13 155);
-  --reader-accent-ink: oklch(18% 0.03 155);
-  --reader-accent-soft: oklch(27% 0.045 155);
-  --reader-warning: oklch(82% 0.12 82);
-  --reader-danger: oklch(73% 0.14 25);
-  --reader-shadow-drawer: oklch(8% 0.008 155 / 0.34);
+  --reader-paper: #09090b;
+  --reader-paper-raised: #121215;
+  --reader-paper-overlay: rgba(9, 9, 11, 0.78);
+  --reader-rule: #27272a;
+  --reader-rule-strong: #3f3f46;
+  --reader-ink: #f4f4f5;
+  --reader-copy: #e4e4e7;
+  --reader-muted: #a1a1aa;
+  --reader-faint: #71717a;
+  --reader-accent: #e0b973;
+  --reader-accent-ink: #12100b;
+  --reader-accent-soft: #262015;
+  --reader-warning: #eab308;
+  --reader-danger: #ef4444;
+  --reader-shadow-drawer: rgba(0, 0, 0, 0.55);
   --font-reader-ui: "Avenir Next", "Segoe UI", sans-serif;
   --font-monitor-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-reader-copy: "Iowan Old Style", "Baskerville", "Times New Roman", serif;

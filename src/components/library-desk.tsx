@@ -24,6 +24,10 @@ export function LibraryDesk() {
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginBusy, setLoginBusy] = useState(false);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const importDialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -94,6 +98,15 @@ export function LibraryDesk() {
     setDialog(null);
   }
 
+  async function submitLogin() {
+    if (!supabase || !email || !password || loginBusy) return;
+    setLoginBusy(true);
+    setLoginNotice(null);
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) setLoginNotice(error.message);
+    setLoginBusy(false);
+  }
+
   const query = search.trim().toLocaleLowerCase("vi");
   const filtered = books.filter((book) => `${book.title} ${book.source_domain}`.toLocaleLowerCase("vi").includes(query));
   return (
@@ -106,7 +119,22 @@ export function LibraryDesk() {
 
       {!supabase ? <section className="library-empty"><h2>Chưa kết nối thư viện</h2><p>Kiểm tra cấu hình Supabase của ứng dụng.</p></section>
         : !ready || (session && loadState === "loading") ? <div className="library-grid" role="status" aria-label="Đang tải thư viện">{[1, 2, 3].map((item) => <div key={item} className="workspace-placeholder" />)}</div>
-        : !session ? <section className="library-empty"><h2>Đăng nhập vào thư viện</h2><p>Đăng nhập để mở thư viện và tiếp tục đọc.</p><Link href="/chapters/3047" className="library-action">Đăng nhập <ArrowRight size={17} /></Link></section>
+        : !session ? (
+          <section className="library-empty">
+            <form className="library-login" onSubmit={(event) => { event.preventDefault(); void submitLogin(); }}>
+              <h2>Đăng nhập vào thư viện</h2>
+              <p>Đăng nhập để mở thư viện và tiếp tục đọc.</p>
+              <label htmlFor="library-email">Email</label>
+              <input id="library-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
+              <label htmlFor="library-password">Mật khẩu</label>
+              <input id="library-password" type="password" autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+              <button type="submit" disabled={loginBusy || !email || !password} className="library-action">
+                {loginBusy ? "Đang đăng nhập…" : "Đăng nhập"}
+              </button>
+              {loginNotice && <p className="library-notice" role="alert">{loginNotice}</p>}
+            </form>
+          </section>
+        )
         : loadState === "error" ? <section className="library-empty" role="alert"><h2>Không tải được thư viện</h2><button type="button" className="library-action" onClick={() => { setLoadState("loading"); setReload((value) => value + 1); }}>Thử lại</button></section>
         : !books.length ? <section className="library-empty"><BookOpen size={28} /><h2>Thư viện đang trống</h2><p>Thêm một URL chương hoặc chọn tệp EPUB.</p><button type="button" onClick={openImport} className="library-action"><Plus size={18} /> Thêm truyện</button></section>
         : <>
@@ -120,7 +148,7 @@ export function LibraryDesk() {
                 return <article key={book.id} className="library-book">
                   <Link href={`/books/${book.id}`} className="library-book__read">
                     <span className="library-book__mark"><BookOpen size={23} weight="duotone" /></span>
-                    <span className="library-book__source">{book.source_domain === "epub" ? "EPUB" : book.source_domain}</span>
+                    <span className="library-book__source">{book.source_domain === "epub" ? "EPUB" : book.source_domain} · {formatRelativeDate(book.updated_at)}</span>
                     <strong>{book.title}</strong>
                     <small>{chapter ? `Đọc tiếp · Chương ${chapter}` : "Bắt đầu đọc"} <ArrowRight size={16} /></small>
                   </Link>
@@ -152,4 +180,15 @@ export function LibraryDesk() {
       </dialog>
     </main>
   );
+}
+
+function formatRelativeDate(value: string) {
+  const diffMinutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60_000));
+  if (diffMinutes < 1) return "vừa xong";
+  if (diffMinutes < 60) return `${diffMinutes} phút trước`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours} giờ trước`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 30) return `${diffDays} ngày trước`;
+  return new Intl.DateTimeFormat("vi-VN", { day: "2-digit", month: "2-digit" }).format(new Date(value));
 }

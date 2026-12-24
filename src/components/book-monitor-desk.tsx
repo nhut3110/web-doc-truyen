@@ -54,6 +54,8 @@ export function BookMonitorDesk({ bookId }: { bookId: string }) {
   const [batchRetryMessage, setBatchRetryMessage] = useState<string | null>(null);
   const [crawlTriggering, setCrawlTriggering] = useState(false);
   const [crawlMessage, setCrawlMessage] = useState<string | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
 
   const load = useCallback(async (activeSession: Session | null, quiet = false) => {
     if (!activeSession || activeRequest.current) return;
@@ -101,6 +103,21 @@ export function BookMonitorDesk({ bookId }: { bookId: string }) {
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
   }, [emergencyOpen, restarting]);
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setActionsOpen(false);
+    };
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!actionsMenuRef.current?.contains(event.target as Node)) setActionsOpen(false);
+    };
+    document.addEventListener("keydown", closeOnEscape);
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    return () => {
+      document.removeEventListener("keydown", closeOnEscape);
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+    };
+  }, [actionsOpen]);
 
   const wake = async () => {
     if (!session || waking) return;
@@ -176,14 +193,16 @@ export function BookMonitorDesk({ bookId }: { bookId: string }) {
       </div>
       <div className="monitor-header__actions">
         <button type="button" className="workspace-secondary" disabled={loading} onClick={() => void load(session)}><ArrowClockwise size={18} /> Làm mới</button>
-        <details className="monitor-actions">
-          <summary className="workspace-secondary">Xử lý hàng dịch <CaretDown size={16} /></summary>
-          <div className="monitor-actions__panel">
-            <button type="button" className="monitor-button monitor-button--quiet" disabled={batchRetrying || (!monitor.counts.failed && !monitor.queue.stale)} onClick={() => void retryUnreadFailures()}>{batchRetrying ? "Đang xếp lại…" : "Thử lại chương lỗi"}</button>
-            <button type="button" className="monitor-button monitor-button--quiet" disabled={waking} onClick={() => void wake()}>{waking ? "Đang gửi…" : "Đánh thức Worker"}</button>
-            <button type="button" className="monitor-button monitor-button--danger" disabled={restarting} onClick={() => setEmergencyOpen(true)}><WarningCircle size={17} /> Khôi phục luồng dịch</button>
-          </div>
-        </details>
+        <div ref={actionsMenuRef} className="monitor-actions">
+          <button type="button" className="workspace-secondary" aria-expanded={actionsOpen} aria-haspopup="menu" onClick={() => setActionsOpen((value) => !value)}>Xử lý hàng dịch <CaretDown size={16} /></button>
+          {actionsOpen && (
+            <div className="monitor-actions__panel" role="menu">
+              <button type="button" role="menuitem" className="monitor-button monitor-button--quiet" disabled={batchRetrying || (!monitor.counts.failed && !monitor.queue.stale)} onClick={() => { setActionsOpen(false); void retryUnreadFailures(); }}>{batchRetrying ? "Đang xếp lại…" : "Thử lại chương lỗi"}</button>
+              <button type="button" role="menuitem" className="monitor-button monitor-button--quiet" disabled={waking} onClick={() => { setActionsOpen(false); void wake(); }}>{waking ? "Đang gửi…" : "Đánh thức Worker"}</button>
+              <button type="button" role="menuitem" className="monitor-button monitor-button--danger" disabled={restarting} onClick={() => { setActionsOpen(false); setEmergencyOpen(true); }}><WarningCircle size={17} /> Khôi phục luồng dịch</button>
+            </div>
+          )}
+        </div>
       </div>
     </header>
     <dl className="monitor-overview">

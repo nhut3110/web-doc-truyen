@@ -17,7 +17,21 @@ export const readerFontOptions: Array<{ id: ReaderFont; label: string; stack: st
   { id: "modern", label: "Hiện đại", stack: "ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" },
 ];
 
-export const defaultReaderPreferences: ReaderPreferences = { fontSize: 20, font: "classic", dataSaver: true, tapToScroll: false, backgroundColor: "#000000", textColor: "#ffffff" };
+export type ReaderColorPreset = {
+  id: string;
+  label: string;
+  backgroundColor: string;
+  textColor: string;
+};
+
+export const readerColorPresets: ReaderColorPreset[] = [
+  { id: "oled", label: "Thuần đen", backgroundColor: "#000000", textColor: "#e4e4e7" },
+  { id: "charcoal", label: "Than chì", backgroundColor: "#121214", textColor: "#e4e4e7" },
+  { id: "sepia", label: "Giấy ngà", backgroundColor: "#f4ecd8", textColor: "#3b2f23" },
+  { id: "paper", label: "Sáng dịu", backgroundColor: "#f8f9fa", textColor: "#1f2937" },
+];
+
+export const defaultReaderPreferences: ReaderPreferences = { fontSize: 20, font: "classic", dataSaver: true, tapToScroll: false, backgroundColor: "#000000", textColor: "#e4e4e7" };
 
 const storageKey = "xian-reader:preferences:v1";
 let currentPreferences = defaultReaderPreferences;

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Books, CaretLeft, CaretRight, Eye, EyeSlash, GearSix, List, MagnifyingGlass, Minus, Pulse, PictureInPicture, Plus, X } from "@phosphor-icons/react";
+import { ArrowLeft, ArrowRight, ArrowsDownUp, Books, CaretLeft, CaretRight, Eye, EyeSlash, GearSix, List, MagnifyingGlass, Minus, Pulse, PictureInPicture, Plus, X } from "@phosphor-icons/react";
 import { type Session } from "@supabase/supabase-js";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -25,10 +25,13 @@ import {
   type ChapterSummary,
 } from "@/lib/reader-cache";
 import {
+  readerColorPresets,
+  readerFontOptions,
   readerFontStack,
   readerPreferencesServerSnapshot,
   readerPreferencesSnapshot,
   subscribeReaderPreferences,
+  writeReaderPreferences,
 } from "@/lib/reader-preferences";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 
@@ -51,6 +54,9 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const [chapterId, setChapterId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ChapterDetail | null>(null);
   const [menu, setMenu] = useState(false);
+  const [quickSettingsOpen, setQuickSettingsOpen] = useState(false);
+  const [topbarHidden, setTopbarHidden] = useState(false);
+  const [tocDescending, setTocDescending] = useState(false);
   const [chapterSearch, setChapterSearch] = useState("");
   const [chapterPage, setChapterPage] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -73,6 +79,8 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const activeChapterRef = useRef<HTMLButtonElement | null>(null);
   const restoredChapterRef = useRef<string | null>(null);
   const scrollSaveTimer = useRef<number | null>(null);
+  const quickPanelRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollY = useRef(0);
   const pipWindowRef = useRef<Window | null>(null);
   const tapScrollStartTimer = useRef<number | null>(null);
   const tapScrollFrame = useRef<number | null>(null);
@@ -275,12 +283,16 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const chapterPageSize = 60;
   const filteredChapters = useMemo(() => {
     const query = chapterSearch.trim().toLocaleLowerCase("vi");
-    if (!query) return chapters;
-    if (/^\d+$/.test(query)) return chapters.filter((chapter) => chapter.chapter_number === Number(query));
-    return chapters.filter((chapter) => cleanTitle(chapter.title).toLocaleLowerCase("vi").includes(query));
-  }, [chapterSearch, chapters]);
+    const base = !query
+      ? chapters
+      : /^\d+$/.test(query)
+        ? chapters.filter((chapter) => chapter.chapter_number === Number(query))
+        : chapters.filter((chapter) => cleanTitle(chapter.title).toLocaleLowerCase("vi").includes(query));
+    return tocDescending ? [...base].reverse() : base;
+  }, [chapterSearch, chapters, tocDescending]);
+  const orderedCurrentIndex = filteredChapters.findIndex((chapter) => chapter.id === chapterId);
   const chapterPageCount = Math.max(1, Math.ceil(filteredChapters.length / chapterPageSize));
-  const visibleChapterPage = Math.min(chapterPageCount - 1, chapterPage ?? Math.max(0, Math.floor(currentIndex / chapterPageSize)));
+  const visibleChapterPage = Math.min(chapterPageCount - 1, chapterPage ?? Math.max(0, Math.floor(Math.max(0, orderedCurrentIndex) / chapterPageSize)));
   useEffect(() => {
     if (!menu) return;
     function closeOnEscape(event: KeyboardEvent) {
@@ -289,6 +301,43 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
   }, [menu]);
+  useEffect(() => {
+    if (!quickSettingsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setQuickSettingsOpen(false);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (quickPanelRef.current?.contains(target) || target?.closest("[data-quick-settings-trigger]")) return;
+      setQuickSettingsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [quickSettingsOpen]);
+  useEffect(() => {
+    if (menu || quickSettingsOpen) return;
+    const onScroll = () => {
+      const y = window.scrollY;
+      if (y < 80) {
+        setTopbarHidden(false);
+        lastScrollY.current = y;
+        return;
+      }
+      if (y - lastScrollY.current > 18) {
+        setTopbarHidden(true);
+        lastScrollY.current = y;
+      } else if (lastScrollY.current - y > 14) {
+        setTopbarHidden(false);
+        lastScrollY.current = y;
+      }
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [menu, quickSettingsOpen]);
   const pendingChapterIds = useMemo(() => chapters
     .slice(Math.max(currentIndex, 0), Math.max(currentIndex, 0) + 3)
     .filter((chapter) => chapter.translation_status === "queued" || chapter.translation_status === "translating")
@@ -613,6 +662,8 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
     setChapterId(chapter.id);
     setNotice(null);
     setMenu(false);
+    setQuickSettingsOpen(false);
+    setTopbarHidden(false);
     const nextPath = readerPath(chapter.chapter_number, book?.id ?? initialBookId);
     if (session && book) rememberReadingProgress(session.user.id, book.id, chapter.chapter_number, new Date().toISOString());
     writeLastReaderPath(chapter.chapter_number, book?.id ?? initialBookId);
@@ -741,20 +792,63 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
   const renderedDetail = detail?.id === current?.id ? detail : null;
   const translated = Boolean(renderedDetail?.translated_text);
   const readerColorStyle = readerColorVariables(preferences.backgroundColor, preferences.textColor);
+  const isTopbarHidden = topbarHidden && !menu && !quickSettingsOpen;
 
   return (
     <main className="reader-shell" style={readerColorStyle}>
-      <header className="reader-topbar">
+      <header className={`reader-topbar ${isTopbarHidden ? "is-hidden" : ""}`}>
         <Link aria-label="Thư viện" title="Thư viện" href="/" onClick={preserveReaderPosition} className="reader-icon-button"><Books size={20} weight="duotone" /></Link>
         <div className="reader-topbar__identity"><p className="reader-topbar__title">{book?.title}</p>{current && <small>Chương {current.chapter_number}</small>}</div>
         <nav className="reader-topbar__actions" aria-label="Công cụ đọc">
           {book && <Link aria-label="Theo dõi dịch" title="Theo dõi dịch" href={`/books/${book.id}/monitor`} onClick={preserveReaderPosition} className="reader-icon-button reader-monitor-link"><Pulse size={19} /></Link>}
           {pipSupported && <button aria-label="Mở cửa sổ đọc nổi" title="Mở cửa sổ đọc nổi" onClick={() => void openFloatingReader()} className="reader-icon-button reader-pip-toggle"><PictureInPicture size={19} /></button>}
-          <button aria-label="Cài đặt" title="Cài đặt" onClick={openSettings} className="reader-icon-button"><GearSix size={19} /></button>
-          <button aria-label="Mở mục lục" aria-expanded={menu} title="Mục lục" onClick={() => { setChapterSearch(""); setChapterPage(null); setMenu(true); }} className="reader-icon-button reader-toc-toggle"><List size={19} /><span>Mục lục</span></button>
+          <button type="button" data-quick-settings-trigger="true" aria-label="Cài đặt nhanh" aria-expanded={quickSettingsOpen} title="Cài đặt nhanh" onClick={() => setQuickSettingsOpen((value) => !value)} className="reader-icon-button"><GearSix size={19} /></button>
+          <button aria-label="Mở mục lục" aria-expanded={menu} title="Mục lục" onClick={() => { setQuickSettingsOpen(false); setChapterSearch(""); setChapterPage(null); setMenu(true); }} className="reader-icon-button reader-toc-toggle"><List size={19} /><span>Mục lục</span></button>
         </nav>
       </header>
-      <div className="reader-progress" aria-hidden="true"><span style={{ transform: `scaleX(${readingProgress / 100})` }} /></div>
+      <div className={`reader-progress ${isTopbarHidden ? "is-hidden" : ""}`} aria-hidden="true"><span style={{ transform: `scaleX(${readingProgress / 100})` }} /></div>
+      {quickSettingsOpen && (
+        <div ref={quickPanelRef} className="reader-quick-panel" role="dialog" aria-label="Cài đặt hiển thị nhanh">
+          <div className="reader-quick-panel__head">
+            <strong>Hiển thị đọc</strong>
+            <button type="button" aria-label="Đóng cài đặt nhanh" onClick={() => setQuickSettingsOpen(false)} className="reader-icon-button" style={{ width: "2rem", height: "2rem", minWidth: "2rem", minHeight: "2rem" }}><X size={16} /></button>
+          </div>
+          <div className="reader-quick-panel__row">
+            <div className="reader-quick-panel__label"><span>Cỡ chữ</span><span>{preferences.fontSize}px</span></div>
+            <div className="reader-quick-panel__size">
+              <button type="button" aria-label="Giảm cỡ chữ" disabled={preferences.fontSize <= 16} onClick={() => writeReaderPreferences({ ...preferences, fontSize: preferences.fontSize - 1 })} className="reader-icon-button" style={{ width: "2.5rem", height: "2.5rem", minWidth: "2.5rem", minHeight: "2.5rem" }}><Minus size={15} /></button>
+              <input type="range" aria-label="Cỡ chữ" min="16" max="28" step="1" value={preferences.fontSize} onChange={(event) => writeReaderPreferences({ ...preferences, fontSize: Number(event.target.value) })} />
+              <button type="button" aria-label="Tăng cỡ chữ" disabled={preferences.fontSize >= 28} onClick={() => writeReaderPreferences({ ...preferences, fontSize: preferences.fontSize + 1 })} className="reader-icon-button" style={{ width: "2.5rem", height: "2.5rem", minWidth: "2.5rem", minHeight: "2.5rem" }}><Plus size={15} /></button>
+            </div>
+          </div>
+          <div className="reader-quick-panel__row">
+            <div className="reader-quick-panel__label"><span>Kiểu chữ</span></div>
+            <div className="reader-quick-panel__fonts">
+              {readerFontOptions.map((option) => (
+                <button key={option.id} type="button" onClick={() => writeReaderPreferences({ ...preferences, font: option.id })} className={`reader-quick-panel__chip ${preferences.font === option.id ? "is-active" : ""}`} style={{ fontFamily: option.stack }}>{option.label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="reader-quick-panel__row">
+            <div className="reader-quick-panel__label"><span>Màu nền</span></div>
+            <div className="reader-quick-panel__presets">
+              {readerColorPresets.map((preset) => {
+                const active = preferences.backgroundColor.toLowerCase() === preset.backgroundColor && preferences.textColor.toLowerCase() === preset.textColor;
+                return (
+                  <button key={preset.id} type="button" onClick={() => writeReaderPreferences({ ...preferences, backgroundColor: preset.backgroundColor, textColor: preset.textColor })} className={`reader-quick-panel__preset ${active ? "is-active" : ""}`}>
+                    <span className="reader-quick-panel__swatch" style={{ backgroundColor: preset.backgroundColor }} />
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="reader-quick-panel__footer">
+            <span className="text-xs" style={{ color: "var(--reader-muted)" }}>Tự động lưu</span>
+            <button type="button" onClick={() => { setQuickSettingsOpen(false); openSettings(); }} className="reader-quick-panel__link">Cài đặt nâng cao <ArrowRight size={14} /></button>
+          </div>
+        </div>
+      )}
 
       {current && (
         <section key={current.id} className="reader-document">
@@ -825,7 +919,16 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
         <div className="reader-scrim" onClick={() => setMenu(false)}>
           <aside onClick={(event) => event.stopPropagation()} className="reader-drawer" role="dialog" aria-modal="true" aria-label="Mục lục">
             <div className="reader-drawer__header">
-              <div className="flex items-center justify-between"><div><h2 className="reader-drawer__heading">Mục lục</h2><p className="reader-drawer__count">{chapters.length.toLocaleString("vi-VN")} chương</p></div><button aria-label="Đóng" onClick={() => setMenu(false)} className="reader-icon-button"><X size={20} /></button></div>
+              <div className="flex items-center justify-between gap-2">
+                <div><h2 className="reader-drawer__heading">Mục lục</h2><p className="reader-drawer__count">{chapters.length.toLocaleString("vi-VN")} chương</p></div>
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => { setTocDescending((value) => !value); setChapterPage(0); }} className="reader-drawer__sort" title="Đổi thứ tự chương">
+                    <ArrowsDownUp size={15} />
+                    <span>{tocDescending ? "Mới nhất" : "Cũ nhất"}</span>
+                  </button>
+                  <button aria-label="Đóng" onClick={() => setMenu(false)} className="reader-icon-button"><X size={20} /></button>
+                </div>
+              </div>
               <label className="workspace-search reader-drawer__search"><MagnifyingGlass size={18} /><input type="search" aria-label="Tìm chương" placeholder="Số chương hoặc tiêu đề" value={chapterSearch} onChange={(event) => { setChapterSearch(event.target.value); setChapterPage(0); }} /></label>
               <div className="reader-drawer__pages">
                 <button type="button" className="reader-icon-button" aria-label="Trang mục lục trước" disabled={visibleChapterPage === 0} onClick={() => setChapterPage(visibleChapterPage - 1)}><CaretLeft size={16} /></button>
@@ -968,15 +1071,20 @@ function readerColorVariables(background: string, text: string): CSSProperties {
   return {
     "--reader-paper": background,
     "--reader-paper-raised": mixHex(background, text, 0.045),
-    "--reader-paper-overlay": background,
+    "--reader-paper-overlay": hexWithAlpha(background, 0.78),
     "--reader-rule": mixHex(background, text, 0.15),
     "--reader-rule-strong": mixHex(background, text, 0.27),
     "--reader-ink": text,
     "--reader-copy": mixHex(background, text, 0.9),
     "--reader-muted": mixHex(background, text, 0.66),
     "--reader-faint": mixHex(background, text, 0.42),
-    "--reader-shadow-drawer": background,
+    "--reader-shadow-drawer": "rgba(0, 0, 0, 0.5)",
   } as CSSProperties;
+}
+
+function hexWithAlpha(hex: string, alpha: number) {
+  const [red, green, blue] = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16));
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
 }
 
 function mixHex(base: string, target: string, ratio: number) {
