@@ -7,8 +7,11 @@ export default function manifest(): MetadataRoute.Manifest {
     description: "Không gian đọc truyện huyền huyễn cá nhân.",
     start_url: "/",
     display: "standalone",
-    background_color: "#172322",
-    theme_color: "#172322",
-    icons: [{ src: "/icon", sizes: "512x512", type: "image/png", purpose: "maskable" }],
+    background_color: "#000000",
+    theme_color: "#000000",
+    icons: [
+      { src: "/icon", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: "/icon", sizes: "512x512", type: "image/png", purpose: "maskable" },
+    ],
   };
 }

@@ -4,21 +4,21 @@
  * contrast: pass (40–41) · slop: pass (42–49) · responsive: pass (34, 49–57)
  */
 :root {
-  --reader-paper: #09090b;
-  --reader-paper-raised: #121215;
-  --reader-paper-overlay: rgba(9, 9, 11, 0.78);
-  --reader-rule: #27272a;
-  --reader-rule-strong: #3f3f46;
-  --reader-ink: #f4f4f5;
-  --reader-copy: #e4e4e7;
-  --reader-muted: #a1a1aa;
-  --reader-faint: #71717a;
+  --reader-paper: #000000;
+  --reader-paper-raised: #0a0a0c;
+  --reader-paper-overlay: rgba(0, 0, 0, 0.82);
+  --reader-rule: #1f1f23;
+  --reader-rule-strong: #34343a;
+  --reader-ink: #f0f0f2;
+  --reader-copy: #e2e2e6;
+  --reader-muted: #9a9aa3;
+  --reader-faint: #66666f;
   --reader-accent: #e0b973;
   --reader-accent-ink: #12100b;
-  --reader-accent-soft: #262015;
+  --reader-accent-soft: #1f1a10;
   --reader-warning: #eab308;
   --reader-danger: #ef4444;
-  --reader-shadow-drawer: rgba(0, 0, 0, 0.55);
+  --reader-shadow-drawer: rgba(0, 0, 0, 0.72);
   --font-reader-ui: "Avenir Next", "Segoe UI", sans-serif;
   --font-monitor-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-reader-copy: "Iowan Old Style", "Baskerville", "Times New Roman", serif;

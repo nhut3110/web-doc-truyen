@@ -957,7 +957,7 @@ export function ReadingDesk({ initialChapterNumber = null, initialBookId = null 
                       className="reader-drawer__chapter"
                     >
                       <span className="reader-drawer__number">Chương {chapter.chapter_number}</span>
-                      <span className="min-w-0">
+                      <span className="reader-drawer__chapter-body">
                         <span className="reader-drawer__chapter-title">{cleanTitle(chapter.title) || "Không có tiêu đề"}</span>
                         <span className={`chapter-status ${statusStyle}`}>{status}</span>
                       </span>

@@ -88,10 +88,22 @@ async function crawl(url: URL, expectedNumber: number | null): Promise<CrawledCh
   if (url.hostname === BACKUP_HOST) {
     if (expectedNumber == null) throw new CrawlBridgeError("Cần số chương dự kiến để xác nhận chương nguồn backup.", []);
     const resolved = await lookup85Novel(expectedNumber);
-    if (!resolved.chapterUrl || new URL(resolved.chapterUrl).pathname !== url.pathname) {
-      throw new CrawlBridgeError(`Mục lục 85novel không xác nhận URL này là chương ${expectedNumber}.`, []);
+    const resolvedPath = resolved.chapterUrl ? new URL(resolved.chapterUrl).pathname : null;
+    if (!resolvedPath) {
+      const diagnostics = "diagnostics" in resolved && Array.isArray(resolved.diagnostics) ? resolved.diagnostics : [];
+      throw new CrawlBridgeError(
+        `Mục lục 85novel hiện mới tới chương ${resolved.latestNumber}, chưa xác nhận được chương ${expectedNumber}.`,
+        diagnostics,
+      );
     }
-    backupMetadata = { latestNumber: resolved.latestNumber, chapterUrl: resolved.chapterUrl, title: resolved.title };
+    if (resolvedPath !== url.pathname) {
+      const diagnostics = "diagnostics" in resolved && Array.isArray(resolved.diagnostics) ? resolved.diagnostics : [];
+      throw new CrawlBridgeError(
+        `Mục lục 85novel xác nhận chương ${expectedNumber} là ${resolvedPath}, không khớp URL ${url.pathname}.`,
+        diagnostics,
+      );
+    }
+    backupMetadata = { latestNumber: resolved.latestNumber, chapterUrl: resolved.chapterUrl ?? undefined, title: resolved.title };
   }
   const attempts: CrawlAttempt[] = [];
   const direct = await fetchHtml(url.toString(), "direct", {}, attempts);
@@ -209,40 +221,85 @@ function parse(html: string, url: URL, backupMetadata: { latestNumber: number; c
   return { externalId, number: Number(title.match(/第\s*(\d+)\s*章/)?.[1]) || null, title, novelTitle, sourceUrl: url.toString(), sourceText, nextUrl: nextHref ? new URL(nextHref, url).toString() : null };
 }
 
+type BackupIndexResult = {
+  matchedBook: boolean;
+  links: Array<{ chapterNumber: number; title: string; url: string }>;
+  latestNumber: number;
+};
+
+function parse85NovelIndex(html: string): BackupIndexResult {
+  const normalized = clean(html);
+  const matchedBook = /鸿蒙霸体诀|鴻蒙霸體訣/i.test(normalized) && /鱼初见|魚初見/i.test(normalized);
+  if (!matchedBook) return { matchedBook: false, links: [], latestNumber: 0 };
+
+  const $ = load(html);
+  const seen = new Set<string>();
+  const links: Array<{ chapterNumber: number; title: string; url: string }> = [];
+  for (const element of $("a[href]").toArray()) {
+    const anchor = $(element);
+    const label = clean(anchor.text() || anchor.attr("title") || "");
+    const chapterNumber = Number(label.match(/第\s*(\d+)\s*章/)?.[1]);
+    if (!Number.isInteger(chapterNumber) || chapterNumber < 1) continue;
+    let href: URL;
+    try {
+      href = new URL(anchor.attr("href") ?? "", BACKUP_INDEX_URL);
+    } catch {
+      continue;
+    }
+    if (href.hostname !== BACKUP_HOST || !/^\/book\/2500946\/\d+\.html$/.test(href.pathname)) continue;
+    href.protocol = "https:";
+    const normalizedUrl = href.toString();
+    const dedupeKey = `${chapterNumber}:${normalizedUrl}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    links.push({ chapterNumber, title: label, url: normalizedUrl });
+  }
+  const latestNumber = links.reduce((max, link) => Math.max(max, link.chapterNumber), 0);
+  return { matchedBook: true, links, latestNumber };
+}
+
 async function lookup85Novel(number: number | null) {
   const attempts: CrawlAttempt[] = [];
   const direct = await fetchHtml(BACKUP_INDEX_URL, "85novel-index", {}, attempts);
-  let html = direct.html;
-  if (!html) {
-    const proxyUrl = `https://r.jina.ai/http://${BACKUP_HOST}/book/2500946.html`;
-    html = (await fetchHtml(proxyUrl, "85novel-index-proxy", { "x-return-format": "html" }, attempts)).html;
-  }
-  if (!html) throw new CrawlBridgeError(`Không đọc được mục lục nguồn backup 85novel: ${attempts.map(formatAttempt).join("; ")}`, attempts);
-  const normalized = clean(html);
-  if (!/鸿蒙霸体诀|鴻蒙霸體訣/i.test(normalized) || !/鱼初见|魚初見/i.test(normalized)) {
-    const attempt: CrawlAttempt = { source: "85novel-index", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: direct.attempt.durationMs, responseBytes: direct.attempt.responseBytes, contentType: direct.attempt.contentType, error: "Mục lục không khớp tên truyện/tác giả đã xác minh" };
-    attempts.push(attempt);
-    throw new CrawlBridgeError("Nguồn backup không vượt qua kiểm tra tên truyện/tác giả.", attempts);
+  let best: BackupIndexResult | null = null;
+  if (direct.html) {
+    const parsed = parse85NovelIndex(direct.html);
+    if (!parsed.matchedBook) {
+      attempts.push({ source: "85novel-index", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: direct.attempt.durationMs, responseBytes: direct.attempt.responseBytes, contentType: direct.attempt.contentType, error: "Mục lục không khớp tên truyện/tác giả đã xác minh" });
+    } else if (!parsed.latestNumber) {
+      attempts.push({ source: "85novel-index", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: direct.attempt.durationMs, responseBytes: direct.attempt.responseBytes, contentType: direct.attempt.contentType, error: "Không trích được số chương từ mục lục" });
+    } else {
+      best = parsed;
+    }
   }
 
-  const links = [...html.matchAll(/<a\b([^>]*?)href=["']([^"']+)["']([^>]*)>([\s\S]*?)<\/a>/gi)]
-    .map((match) => {
-      const label = clean(match[4]);
-      const chapterNumber = Number(label.match(/第\s*(\d+)\s*章/)?.[1]);
-      const href = new URL(match[2], BACKUP_INDEX_URL);
-      return { chapterNumber, title: label, url: href.toString() };
-    })
-    .filter((link) => link.chapterNumber > 0 && link.url.startsWith(`https://${BACKUP_HOST}/book/2500946/`));
-  const latestNumber = links.reduce((max, link) => Math.max(max, link.chapterNumber), 0);
-  if (!latestNumber) {
-    const attempt: CrawlAttempt = { source: "85novel-index", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: direct.attempt.durationMs, responseBytes: direct.attempt.responseBytes, contentType: direct.attempt.contentType, error: "Không trích được số chương từ mục lục" };
-    attempts.push(attempt);
-    throw new CrawlBridgeError("Mục lục backup không có số chương hợp lệ.", attempts);
+  const needsProxy = !best || (number !== null && !best.links.some((link) => link.chapterNumber === number));
+  if (needsProxy) {
+    const proxyUrl = `https://r.jina.ai/http://${BACKUP_HOST}/book/2500946.html`;
+    const proxy = await fetchHtml(proxyUrl, "85novel-index-proxy", { "x-return-format": "html" }, attempts);
+    if (proxy.html) {
+      const parsedProxy = parse85NovelIndex(proxy.html);
+      if (!parsedProxy.matchedBook) {
+        attempts.push({ source: "85novel-index-proxy", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: proxy.attempt.durationMs, responseBytes: proxy.attempt.responseBytes, contentType: proxy.attempt.contentType, error: "Mục lục proxy không khớp tên truyện/tác giả đã xác minh" });
+      } else if (!parsedProxy.latestNumber) {
+        attempts.push({ source: "85novel-index-proxy", stage: "parse", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: proxy.attempt.durationMs, responseBytes: proxy.attempt.responseBytes, contentType: proxy.attempt.contentType, error: "Mục lục proxy không có số chương hợp lệ" });
+      } else {
+        const proxyHasTarget = number !== null && parsedProxy.links.some((link) => link.chapterNumber === number);
+        const bestHasTarget = number !== null && Boolean(best?.links.some((link) => link.chapterNumber === number));
+        if (!best || (proxyHasTarget && !bestHasTarget) || (!bestHasTarget && parsedProxy.latestNumber > best.latestNumber)) {
+          best = parsedProxy;
+        }
+      }
+    }
   }
-  if (number === null) return { latestNumber, latestTitle: links.find((link) => link.chapterNumber === latestNumber)?.title ?? null };
-  const target = links.find((link) => link.chapterNumber === number);
-  if (!target) return { latestNumber, chapterUrl: null as string | null, error: `Nguồn backup hiện chưa liệt kê chương ${number}.`, diagnostics: attempts };
-  return { latestNumber, chapterUrl: target.url, title: target.title };
+
+  if (!best) {
+    throw new CrawlBridgeError(`Không đọc được mục lục nguồn backup 85novel: ${attempts.map(formatAttempt).join("; ")}`, attempts);
+  }
+  if (number === null) return { latestNumber: best.latestNumber, latestTitle: best.links.find((link) => link.chapterNumber === best.latestNumber)?.title ?? null };
+  const target = best.links.find((link) => link.chapterNumber === number);
+  if (!target) return { latestNumber: best.latestNumber, chapterUrl: null as string | null, error: `Nguồn backup hiện chưa liệt kê chương ${number} (mới nhất: ${best.latestNumber}).`, diagnostics: attempts };
+  return { latestNumber: best.latestNumber, chapterUrl: target.url, title: target.title, diagnostics: attempts };
 }
 
 async function lookupPiaotiaLatest(number: number | null = null) {
