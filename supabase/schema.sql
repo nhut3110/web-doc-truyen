@@ -17,6 +17,8 @@ create table if not exists public.books (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null references auth.users(id) on delete cascade,
   title text not null,
+  author text,
+  cover_url text,
   source_domain text not null,
   source_index_url text not null,
   last_read_external_id text not null default '',
@@ -24,6 +26,8 @@ create table if not exists public.books (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+alter table public.books add column if not exists author text;
+alter table public.books add column if not exists cover_url text;
 
 create table if not exists public.chapters (
   id uuid primary key default gen_random_uuid(),

@@ -9,7 +9,31 @@ import { WorkspaceNav } from "@/components/workspace-nav";
 import { resumeChapterNumber } from "@/lib/reader-cache";
 import { getSupabaseBrowserClient } from "@/lib/supabase-browser";
 
-type Book = { id: string; title: string; source_domain: string; last_read_number: number | null; updated_at: string };
+type Book = {
+  id: string;
+  title: string;
+  author?: string | null;
+  cover_url?: string | null;
+  source_domain: string;
+  last_read_number: number | null;
+  updated_at: string;
+};
+
+const FALLBACK_COVERS: Array<{ match: RegExp; coverUrl: string; author: string }> = [
+  {
+    match: /hồng mông bá thể quyết|鴻蒙霸體訣|鸿蒙霸体诀/i,
+    coverUrl: "/covers/hong-mong-ba-the-quyet.jpg",
+    author: "Ngư Sơ Kiến",
+  },
+];
+
+function resolveBookMeta(book: Book) {
+  const fallback = FALLBACK_COVERS.find((entry) => entry.match.test(book.title));
+  const rawCover = book.cover_url?.trim() || fallback?.coverUrl || null;
+  const coverUrl = rawCover && (rawCover.startsWith("/") || /^https:\/\//i.test(rawCover)) ? rawCover : null;
+  const author = book.author?.trim() || fallback?.author || null;
+  return { coverUrl, author };
+}
 
 export function LibraryDesk() {
   const supabase = useMemo(() => getSupabaseBrowserClient(), []);
@@ -43,14 +67,37 @@ export function LibraryDesk() {
   useEffect(() => {
     if (!supabase || !userId) return;
     const controller = new AbortController();
-    void supabase.from("books").select("id,title,source_domain,last_read_number,updated_at").eq("owner_id", userId).order("updated_at", { ascending: false }).abortSignal(controller.signal).then(({ data, error }) => {
+    void (async () => {
+      const fullQuery = await supabase
+        .from("books")
+        .select("id,title,author,cover_url,source_domain,last_read_number,updated_at")
+        .eq("owner_id", userId)
+        .order("updated_at", { ascending: false })
+        .abortSignal(controller.signal);
       if (controller.signal.aborted) return;
-      if (error) setLoadState("error");
-      else {
-        setBooks((data ?? []) as Book[]);
+      if (!fullQuery.error) {
+        setBooks((fullQuery.data ?? []) as Book[]);
         setLoadState("ready");
+        return;
       }
-    });
+      // Graceful fallback when cover_url/author migration hasn't been run yet.
+      if (fullQuery.error.code === "42703" || /cover_url|author/i.test(fullQuery.error.message)) {
+        const legacyQuery = await supabase
+          .from("books")
+          .select("id,title,source_domain,last_read_number,updated_at")
+          .eq("owner_id", userId)
+          .order("updated_at", { ascending: false })
+          .abortSignal(controller.signal);
+        if (controller.signal.aborted) return;
+        if (legacyQuery.error) setLoadState("error");
+        else {
+          setBooks((legacyQuery.data ?? []) as Book[]);
+          setLoadState("ready");
+        }
+        return;
+      }
+      setLoadState("error");
+    })();
     return () => controller.abort();
   }, [userId, reload, supabase]);
 
@@ -108,7 +155,13 @@ export function LibraryDesk() {
   }
 
   const query = search.trim().toLocaleLowerCase("vi");
-  const filtered = books.filter((book) => `${book.title} ${book.source_domain}`.toLocaleLowerCase("vi").includes(query));
+  const filtered = books.filter((book) => {
+    const meta = resolveBookMeta(book);
+    return `${book.title} ${meta.author ?? ""} ${book.source_domain}`.toLocaleLowerCase("vi").includes(query);
+  });
+  const featured = !query && filtered.length > 0 ? filtered[0] : null;
+  const shelfBooks = featured ? filtered.slice(1) : filtered;
+
   return (
     <main className="library-shell workspace-shell">
       <WorkspaceNav active="library" />
@@ -138,24 +191,20 @@ export function LibraryDesk() {
         : loadState === "error" ? <section className="library-empty" role="alert"><h2>Không tải được thư viện</h2><button type="button" className="library-action" onClick={() => { setLoadState("loading"); setReload((value) => value + 1); }}>Thử lại</button></section>
         : !books.length ? <section className="library-empty"><BookOpen size={28} /><h2>Thư viện đang trống</h2><p>Thêm một URL chương hoặc chọn tệp EPUB.</p><button type="button" onClick={openImport} className="library-action"><Plus size={18} /> Thêm truyện</button></section>
         : <>
+            {featured && (
+              <FeaturedBookCard book={featured} userId={session.user.id} />
+            )}
             <div className="library-toolbar">
-              <h2>{query ? `${filtered.length} kết quả` : `${books.length} truyện`}</h2>
-              <label className="workspace-search"><MagnifyingGlass size={18} aria-hidden="true" /><input type="search" aria-label="Tìm truyện" placeholder="Tìm trong thư viện" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
+              <h2>{query ? `${filtered.length} kết quả` : books.length === 1 ? "Tất cả truyện (1)" : `Tủ sách (${books.length})`}</h2>
+              <label className="workspace-search"><MagnifyingGlass size={18} aria-hidden="true" /><input type="search" aria-label="Tìm truyện" placeholder="Tìm tên truyện, tác giả…" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
             </div>
-            <section className="library-grid" aria-label="Danh sách truyện">
-              {filtered.map((book) => {
-                const chapter = resumeChapterNumber(session.user.id, book);
-                return <article key={book.id} className="library-book">
-                  <Link href={`/books/${book.id}`} className="library-book__read">
-                    <span className="library-book__mark"><BookOpen size={23} weight="duotone" /></span>
-                    <span className="library-book__source">{book.source_domain === "epub" ? "EPUB" : book.source_domain} · {formatRelativeDate(book.updated_at)}</span>
-                    <strong>{book.title}</strong>
-                    <small>{chapter ? `Đọc tiếp · Chương ${chapter}` : "Bắt đầu đọc"} <ArrowRight size={16} /></small>
-                  </Link>
-                  <Link href={`/books/${book.id}/monitor`} className="library-book__monitor" aria-label={`Theo dõi ${book.title}`}><Pulse size={16} /> Theo dõi</Link>
-                </article>;
-              })}
-            </section>
+            {(query || shelfBooks.length > 0) && (
+              <section className="library-grid" aria-label="Danh sách truyện">
+                {shelfBooks.map((book) => (
+                  <BookCard key={book.id} book={book} userId={session.user.id} />
+                ))}
+              </section>
+            )}
             {!filtered.length && <p className="library-empty">Không tìm thấy truyện khớp với “{search}”.</p>}
           </>}
 
@@ -182,13 +231,96 @@ export function LibraryDesk() {
   );
 }
 
+function FeaturedBookCard({ book, userId }: { book: Book; userId: string }) {
+  const { coverUrl, author } = resolveBookMeta(book);
+  const chapter = resumeChapterNumber(userId, book);
+  const sourceLabel = book.source_domain === "epub" ? "EPUB" : book.source_domain;
+  return (
+    <section className="library-featured" aria-label="Đang đọc gần nhất">
+      {coverUrl && (
+        <div
+          className="library-featured__backdrop"
+          style={{ backgroundImage: `url("${coverUrl}")` }}
+          aria-hidden="true"
+        />
+      )}
+      <div className="library-featured__content">
+        <Link href={`/books/${book.id}`} className="library-featured__cover">
+          <BookCover title={book.title} coverUrl={coverUrl} priority />
+        </Link>
+        <div className="library-featured__info">
+          <span className="library-featured__kicker">
+            <span className="library-featured__dot" aria-hidden="true" />
+            Đang đọc · {sourceLabel} · {formatRelativeDate(book.updated_at)}
+          </span>
+          <h2>{book.title}</h2>
+          {author && <p className="library-featured__author">Tác giả: {author}</p>}
+          <div className="library-featured__actions">
+            <Link href={`/books/${book.id}`} className="library-action">
+              {chapter ? `Đọc tiếp · Chương ${chapter}` : "Bắt đầu đọc"}
+              <ArrowRight size={17} />
+            </Link>
+            <Link href={`/books/${book.id}/monitor`} className="workspace-secondary" aria-label={`Theo dõi ${book.title}`}>
+              <Pulse size={17} /> Theo dõi dịch
+            </Link>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function BookCard({ book, userId }: { book: Book; userId: string }) {
+  const { coverUrl, author } = resolveBookMeta(book);
+  const chapter = resumeChapterNumber(userId, book);
+  const sourceLabel = book.source_domain === "epub" ? "EPUB" : book.source_domain;
+  return (
+    <article className="library-book">
+      <Link href={`/books/${book.id}`} className="library-book__read">
+        <div className="library-book__cover">
+          <BookCover title={book.title} coverUrl={coverUrl} />
+          <span className="library-book__badge">{sourceLabel}</span>
+          {chapter ? <span className="library-book__chapter-pill">Ch. {chapter}</span> : null}
+        </div>
+        <div className="library-book__body">
+          <strong>{book.title}</strong>
+          <span className="library-book__meta">{author ? `${author} · ` : ""}{formatRelativeDate(book.updated_at)}</span>
+          <small>{chapter ? `Đọc tiếp · Chương ${chapter}` : "Bắt đầu đọc"} <ArrowRight size={15} /></small>
+        </div>
+      </Link>
+      <Link href={`/books/${book.id}/monitor`} className="library-book__monitor" aria-label={`Theo dõi ${book.title}`}>
+        <Pulse size={15} /> Theo dõi dịch
+      </Link>
+    </article>
+  );
+}
+
+function BookCover({ title, coverUrl, priority = false }: { title: string; coverUrl: string | null; priority?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  if (coverUrl && !failed) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={coverUrl}
+        alt={`Bìa truyện ${title}`}
+        loading={priority ? "eager" : "lazy"}
+        onError={() => setFailed(true)}
+      />
+    );
+  }
+  return (
+    <div className="library-book__fallback" aria-hidden="true">
+      <BookOpen size={30} weight="duotone" />
+      <span>{title}</span>
+    </div>
+  );
+}
+
 function formatRelativeDate(value: string) {
   const diffMinutes = Math.max(0, Math.floor((Date.now() - new Date(value).getTime()) / 60_000));
   if (diffMinutes < 1) return "vừa xong";
   if (diffMinutes < 60) return `${diffMinutes} phút trước`;
   const diffHours = Math.floor(diffMinutes / 60);
   if (diffHours < 24) return `${diffHours} giờ trước`;
-  const diffDays = Math.floor(diffHours / 24);
-  if (diffDays < 30) return `${diffDays} ngày trước`;
   return new Intl.DateTimeFormat("vi-VN", { day: "2-digit", month: "2-digit" }).format(new Date(value));
 }
