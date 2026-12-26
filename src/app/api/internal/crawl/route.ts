@@ -258,6 +258,68 @@ function parse85NovelIndex(html: string): BackupIndexResult {
   return { matchedBook: true, links, latestNumber };
 }
 
+async function lookup85NovelGroup(number: number, attempts: CrawlAttempt[]) {
+  const startedAt = Date.now();
+  const attempt: CrawlAttempt = { source: "85novel-chapter-list", stage: "fetch", host: BACKUP_HOST, path: "/book/2500946.html", durationMs: 0 };
+  const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  try {
+    const response = await fetch(BACKUP_INDEX_URL, {
+      headers: { "user-agent": userAgent, accept: "text/html" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const html = await response.text();
+    if (!parse85NovelIndex(html).matchedBook) throw new Error("Mục lục không khớp truyện và tác giả");
+    const token = html.match(/Login\(\s*0\s*,\s*['"]([^'"]+)['"]/i)?.[1];
+    if (!token) throw new Error("Mục lục thiếu token phiên");
+    const cookies = response.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+    const endpoint = new URL(BACKUP_INDEX_URL);
+    endpoint.searchParams.set("_xsrf", token);
+    const post = async (body: Record<string, unknown>) => {
+      const result = await fetch(endpoint, {
+        method: "POST",
+        headers: { "user-agent": userAgent, accept: "application/json", "content-type": "application/json", origin: `https://${BACKUP_HOST}`, referer: BACKUP_INDEX_URL, cookie: cookies },
+        body: JSON.stringify(body),
+        cache: "no-store",
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (!result.ok) throw new Error(`HTTP ${result.status}`);
+      const payload = await result.json() as { code?: number; result?: { nID?: number; chapters?: unknown } };
+      if (payload.code !== 0 || !payload.result) throw new Error("Nguồn từ chối đọc mục lục");
+      return payload.result;
+    };
+    const metadata = await post({ action: "auth" });
+    if (metadata.nID !== 2500946 || typeof metadata.chapters !== "number" || !Number.isSafeInteger(metadata.chapters) || metadata.chapters < 1 || metadata.chapters > 50000) throw new Error("Nguồn trả thông tin truyện không hợp lệ");
+    const count = metadata.chapters;
+    // The site's ranges use ordinal positions, which can differ from printed
+    // chapter numbers. Search the expected group first, then its neighbours.
+    const groupCount = Math.ceil(count / 200);
+    const group = Math.min(groupCount - 1, Math.floor((number - 1) / 200));
+    const groups = [group, group - 1, group + 1].filter((value) => value >= 0 && value < groupCount);
+    for (const index of groups) {
+      const result = await post({ action: "chapters", slice: [index * 200 + 1, Math.min((index + 1) * 200, count)] });
+      if (!Array.isArray(result.chapters)) throw new Error("Nguồn trả danh sách chương không hợp lệ");
+      for (const entry of result.chapters) {
+        if (!entry || typeof entry !== "object") continue;
+        const chapter = entry as { ChapterName?: unknown; ChapterUrl?: unknown };
+        if (typeof chapter.ChapterName !== "string" || typeof chapter.ChapterUrl !== "string") continue;
+        const chapterNumber = Number(chapter.ChapterName.match(/第\s*(\d+)\s*章/)?.[1]);
+        if (chapterNumber !== number) continue;
+        const url = new URL(chapter.ChapterUrl, BACKUP_INDEX_URL);
+        if (url.protocol !== "https:" || url.hostname !== BACKUP_HOST || !/^\/book\/2500946\/\d+\.html$/.test(url.pathname)) continue;
+        return { chapterUrl: url.toString(), title: chapter.ChapterName };
+      }
+    }
+    attempt.error = `Không tìm thấy chương ${number} trong các nhóm mục lục lân cận`;
+  } catch (error) {
+    attempt.error = safeError(error);
+  }
+  attempt.durationMs = Date.now() - startedAt;
+  attempts.push(attempt);
+  return null;
+}
+
 async function lookup85Novel(number: number | null) {
   const attempts: CrawlAttempt[] = [];
   const direct = await fetchHtml(BACKUP_INDEX_URL, "85novel-index", {}, attempts);
@@ -298,6 +360,10 @@ async function lookup85Novel(number: number | null) {
   }
   if (number === null) return { latestNumber: best.latestNumber, latestTitle: best.links.find((link) => link.chapterNumber === best.latestNumber)?.title ?? null };
   const target = best.links.find((link) => link.chapterNumber === number);
+  if (!target) {
+    const grouped = await lookup85NovelGroup(number, attempts);
+    if (grouped) return { latestNumber: best.latestNumber, chapterUrl: grouped.chapterUrl, title: grouped.title, diagnostics: attempts };
+  }
   if (!target) return { latestNumber: best.latestNumber, chapterUrl: null as string | null, error: `Nguồn backup hiện chưa liệt kê chương ${number} (mới nhất: ${best.latestNumber}).`, diagnostics: attempts };
   return { latestNumber: best.latestNumber, chapterUrl: target.url, title: target.title, diagnostics: attempts };
 }
